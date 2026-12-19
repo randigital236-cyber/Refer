@@ -44,7 +44,7 @@ const firebaseConfig = {
     measurementId: "G-1V0QQCQQNZ"
 };
 
-const OFFICIAL_DOMAIN = "https://app.randigital.in";
+const OFFICIAL_DOMAIN = "https://app.rndrandigital.com";
 const SOCIAL_LINKS = {
     facebook: "https://www.facebook.com/profile.php?id=61590396932149",
     twitter: "https://x.com/RanDigitalRND"
@@ -75,6 +75,8 @@ let pendingRequestId = null;
 let isSubmitting = false;
 let modalAmount = 0;
 let isReconciling = false;
+let stakeInputBound = false;
+let retryTimer = null;
 
 /* ============================================================
    HELPERS
@@ -119,7 +121,9 @@ const calculateEligibleRelease = (stake, now = Date.now()) => {
 };
 
 const formatRND = (n, dp = 2) =>
-    (Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp });
+    (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+
+const escapeHtml = (t) => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const formatDate = (ms) => {
     if (!ms) return '—';
@@ -241,7 +245,7 @@ function animateNumber(element, targetValue, decimals = 2) {
     const start = isNaN(currentRaw) ? 0 : currentRaw;
     const target = parseFloat(targetValue);
     if (Math.abs(start - target) < 0.01) {
-        element.innerText = target.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+        element.innerText = target.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
         return;
     }
     const duration = Math.min(400, 100 + Math.abs(target - start) * 2);
@@ -251,9 +255,9 @@ function animateNumber(element, targetValue, decimals = 2) {
         const progress = Math.min(1, elapsed / duration);
         const easeOut = 1 - Math.pow(1 - progress, 2);
         const val = start + (target - start) * easeOut;
-        element.innerText = val.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+        element.innerText = val.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
         if (progress < 1) requestAnimationFrame(update);
-        else element.innerText = target.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+        else element.innerText = target.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
     }
     requestAnimationFrame(update);
 }
@@ -303,6 +307,7 @@ function loadUserData(user) {
 
             userData = data;
             stakes = data.staking || {};
+            retryCount = 0;
             hideErrorState();
             const ls = document.getElementById('loadingScreen');
             if (ls) ls.classList.add('hide');
@@ -318,12 +323,15 @@ function loadUserData(user) {
         }
     }, (error) => {
         console.error('Database error:', error);
+        realtimeListener = null;   // Firebase ne listener band kar diya — dobara lagana padega
         if (retryCount < MAX_RETRIES) {
             retryCount++;
             const el = document.getElementById('loaderError');
             if (el) el.style.display = 'block';
             const msg = document.getElementById('errorMessage');
             if (msg) msg.textContent = `⚠️ Connection issue. Retry ${retryCount}/${MAX_RETRIES}...`;
+            clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => { if (auth.currentUser) loadUserData(auth.currentUser); }, 2500 * retryCount);
         } else {
             showErrorAndLogout('Network error. Please check your internet connection.');
             setTimeout(async () => {
@@ -477,7 +485,7 @@ function renderStakeCard(s, now) {
     return `
     <div class="stake-card">
         <div class="stake-head">
-            <span class="stake-id">#${String(s.stakeId).slice(-12)}</span>
+            <span class="stake-id">#${escapeHtml(String(s.stakeId || '').slice(-12))}</span>
             <span class="status-badge ${statusClass}">${statusText}</span>
         </div>
         <div class="stake-grid">
@@ -518,7 +526,7 @@ function renderHistory() {
         return `
         <div class="history-item">
             <div class="hi-left">
-                <div class="hi-id">#${String(s.stakeId).slice(-12)}</div>
+                <div class="hi-id">#${escapeHtml(String(s.stakeId || '').slice(-12))}</div>
                 <div class="hi-amt">${formatRND(s.totalStakingAmount)} RND</div>
             </div>
             <div class="hi-right">
@@ -621,7 +629,8 @@ function updateStakeButtonState() {
 
 function bindStakeInput() {
     const input = document.getElementById('stakeAmountInput');
-    if (!input) return;
+    if (!input || stakeInputBound) return;
+    stakeInputBound = true;
     input.addEventListener('input', () => {
         let v = input.value;
         if (v === '') { updateCalculator(); updateStakeButtonState(); return; }
@@ -1064,16 +1073,26 @@ window.copyLink = function() {
                     btn.innerHTML = '<i class="fas fa-copy"></i> Copy';
                 }
             }, 3000);
-        }).catch(() => {
-            inp.select();
-            document.execCommand('copy');
-            showToast('✅ Referral link copied!', 'success');
-        });
+        }).catch(() => fallbackCopy(inp));
     } else {
-        inp.select();
-        document.execCommand('copy');
-        showToast('✅ Referral link copied!', 'success');
+        fallbackCopy(inp);
     }
+};
+
+function fallbackCopy(inp) {
+    try {
+        inp.removeAttribute('readonly'); inp.select(); inp.setSelectionRange(0, inp.value.length);
+        const ok = document.execCommand('copy');
+        inp.setAttribute('readonly', '');
+        showToast(ok ? '✅ Referral link copied!' : 'Link selected — please copy it manually.', ok ? 'success' : 'info');
+    } catch (_) { inp.setAttribute('readonly', ''); showToast('Please copy the link manually.', 'info'); }
+}
+
+/* WhatsApp par referral link share (button ho to) */
+window.shareWhatsApp = function() {
+    const inp = document.getElementById('referralLink');
+    if (!inp || !inp.value) { showToast('No referral link available', 'error'); return; }
+    window.open('https://wa.me/?text=' + encodeURIComponent('RND Rewards join karein aur free RND kamaayein:\n' + inp.value), '_blank');
 };
 
 window.openFacebook = function() { window.open(SOCIAL_LINKS.facebook, '_blank'); };
@@ -1129,7 +1148,7 @@ window.addEventListener('beforeunload', () => {
     if (tickTimer) clearInterval(tickTimer);
 });
 
-console.log('🔒 RND Dashboard loaded — FINAL');
+console.log('🔒 RND Dashboard loaded — v2 (.com)');
 console.log('✅ Network-error safe retry (same requestId preserved)');
 console.log('✅ Request reconciliation on failure');
 console.log('✅ Existing stake recovery on "already processed"');
