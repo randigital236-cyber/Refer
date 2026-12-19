@@ -26,8 +26,8 @@ const db = getDatabase(app);
 
 /* ---------- STATE ---------- */
 let currentUser = null;
-let allUsers = [];
 let dataReady = false;
+const userCache = {};
 
 /* ============================================================
    LOADING SCREEN HELPERS
@@ -45,26 +45,23 @@ function showLoadingError() {
     if (err) err.style.display = 'block';
 }
 
-/* Timeout safety — 8 सेकंड में data न आए तो error */
+/* Timeout safety — 10 सेकंड में data न आए तो error */
 setTimeout(() => {
     if (!dataReady) showLoadingError();
-}, 8000);
+}, 10000);
 
 /* ============================================================
    AUTH STATE
    ============================================================ */
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = 'index.html';
+        window.location.replace('index.html');
         return;
     }
     currentUser = user;
 
     try {
-        await loadAllUsers();
         await loadReferrals();
-
-        /* ⭐ Data आया — loading hide करो */
         dataReady = true;
         hideLoadingScreen();
     } catch (err) {
@@ -74,25 +71,36 @@ onAuthStateChanged(auth, async (user) => {
 });
 
 /* ============================================================
-   LOAD ALL USERS (for name/code lookup)
+   HELPERS
    ============================================================ */
-async function loadAllUsers() {
-    const usersRef = ref(db, 'users');
-    const snapshot = await get(usersRef);
-    const users = snapshot.val();
-    allUsers = [];
+/* Firebase array kabhi object ban jaata hai — dono sambhalo, duplicate hatao */
+function toIdList(v) {
+    let list = [];
+    if (Array.isArray(v)) list = v;
+    else if (v && typeof v === 'object') list = Object.values(v);
+    return [...new Set(list.filter(x => typeof x === 'string' && x))];
+}
 
-    if (users) {
-        for (let uid in users) {
-            allUsers.push({
-                uid: uid,
-                name: users[uid].name || 'N/A',
-                email: users[uid].email || 'N/A',
-                referralCode: users[uid].referralCode || 'N/A',
-                createdAt: users[uid].createdAt || new Date().toISOString()
-            });
+/* Sirf zaroori users padhta hai (pehle saare users download hote the) */
+async function getUserInfo(uid) {
+    if (userCache[uid]) return userCache[uid];
+    let info = { uid, name: 'Member', referralCode: '—', createdAt: null };
+    try {
+        const snap = await get(ref(db, 'users/' + uid));
+        if (snap.exists()) {
+            const u = snap.val();
+            info = {
+                uid,
+                name: u.name || 'Member',
+                referralCode: u.referralCode || '—',
+                createdAt: u.createdAt || null
+            };
         }
+    } catch (e) {
+        console.warn('User read failed:', uid, e);
     }
+    userCache[uid] = info;
+    return info;
 }
 
 /* ============================================================
@@ -101,13 +109,10 @@ async function loadAllUsers() {
 async function loadReferrals() {
     const referralsRef = ref(db, 'referrals/' + currentUser.uid);
     const snapshot = await get(referralsRef);
-    const referrals = snapshot.val() || { level1: [], level2: [] };
+    const referrals = snapshot.val() || {};
 
-    const level1 = referrals.level1 || [];
-    const level2 = referrals.level2 || [];
-
-    displayReferrals('level1', level1);
-    displayReferrals('level2', level2);
+    const level1 = toIdList(referrals.level1);
+    const level2 = toIdList(referrals.level2);
 
     const el1c = document.getElementById('level1Count');
     const el2c = document.getElementById('level2Count');
@@ -116,18 +121,30 @@ async function loadReferrals() {
 
     if (el1c) el1c.innerText = level1.length;
     if (el2c) el2c.innerText = level2.length;
-    if (el1b) el1b.innerHTML = level1.length + ' Members';
-    if (el2b) el2b.innerHTML = level2.length + ' Members';
+    if (el1b) el1b.textContent = level1.length + ' Members';
+    if (el2b) el2b.textContent = level2.length + ' Members';
+
+    const [users1, users2] = await Promise.all([
+        Promise.all(level1.map(getUserInfo)),
+        Promise.all(level2.map(getUserInfo))
+    ]);
+    displayReferrals('level1', users1);
+    displayReferrals('level2', users2);
 }
 
 /* ============================================================
-   DISPLAY REFERRALS
+   DISPLAY REFERRALS (newest first)
    ============================================================ */
-function displayReferrals(level, referralIds) {
+function formatDate(v) {
+    const d = v ? new Date(v) : null;
+    return d && !isNaN(d) ? d.toLocaleDateString('hi-IN') : '—';
+}
+
+function displayReferrals(level, users) {
     const container = document.getElementById(level + 'List');
     if (!container) return;
 
-    if (!referralIds || referralIds.length === 0) {
+    if (!users || users.length === 0) {
         if (level === 'level1') {
             container.innerHTML = `
                 <div class="empty-state">
@@ -146,26 +163,24 @@ function displayReferrals(level, referralIds) {
         return;
     }
 
+    const sorted = [...users].sort((a, b) => (new Date(b.createdAt || 0)) - (new Date(a.createdAt || 0)));
     container.innerHTML = '';
-    referralIds.forEach((uid) => {
-        const user = allUsers.find(u => u.uid === uid);
-        if (user) {
-            const div = document.createElement('div');
-            div.className = 'referral-item';
-            div.innerHTML = `
-                <div class="referral-info">
-                    <div class="referral-avatar"><i class="fas fa-user"></i></div>
-                    <div>
-                        <div class="referral-name">${escapeHtml(user.name)}</div>
-                        <div class="referral-date">
-                            <i class="far fa-calendar-alt"></i>
-                            ${new Date(user.createdAt).toLocaleDateString('hi-IN')}
-                        </div>
+    sorted.forEach((user) => {
+        const div = document.createElement('div');
+        div.className = 'referral-item';
+        div.innerHTML = `
+            <div class="referral-info">
+                <div class="referral-avatar"><i class="fas fa-user"></i></div>
+                <div>
+                    <div class="referral-name">${escapeHtml(user.name)}</div>
+                    <div class="referral-date">
+                        <i class="far fa-calendar-alt"></i>
+                        ${formatDate(user.createdAt)}
                     </div>
                 </div>
-                <div class="referral-code">${user.referralCode}</div>`;
-            container.appendChild(div);
-        }
+            </div>
+            <div class="referral-code">${escapeHtml(user.referralCode)}</div>`;
+        container.appendChild(div);
     });
 }
 
@@ -173,9 +188,9 @@ function displayReferrals(level, referralIds) {
    UTILITY
    ============================================================ */
 function escapeHtml(text) {
-    if (!text) return '';
+    if (text == null) return '';
     const div = document.createElement('div');
-    div.textContent = text;
+    div.textContent = String(text);
     return div.innerHTML;
 }
 
@@ -200,9 +215,13 @@ window.navigateTo = function(page) {
 };
 
 window.logout = async function() {
-    await signOut(auth);
-    localStorage.clear();
-    window.location.href = 'index.html';
+    try { await signOut(auth); } catch (e) { console.warn('Logout error:', e); }
+    try { localStorage.clear(); sessionStorage.clear(); } catch (_) {}
+    window.location.replace('index.html');
 };
 
-console.log('👥 RND Referrals page loaded (with loading screen)');
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted && !auth.currentUser) window.location.replace('index.html');
+});
+
+console.log('👥 RND Referrals page loaded — v2');
