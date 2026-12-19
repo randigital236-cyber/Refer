@@ -85,17 +85,16 @@ function toIdList(v) {
 async function getUserInfo(uid) {
     if (userCache[uid]) return userCache[uid];
     let info = { uid, name: 'Member', referralCode: '—', createdAt: null };
+    /* Database Rules sirf naam, code aur join date padhne dete hain (email/balance nahi) */
+    const read = (field) => get(ref(db, `users/${uid}/${field}`)).then(s => s.val()).catch(() => null);
     try {
-        const snap = await get(ref(db, 'users/' + uid));
-        if (snap.exists()) {
-            const u = snap.val();
-            info = {
-                uid,
-                name: u.name || 'Member',
-                referralCode: u.referralCode || '—',
-                createdAt: u.createdAt || null
-            };
-        }
+        const [name, code, createdAt] = await Promise.all([read('name'), read('referralCode'), read('createdAt')]);
+        info = {
+            uid,
+            name: name || 'Member',
+            referralCode: code || '—',
+            createdAt: createdAt || null
+        };
     } catch (e) {
         console.warn('User read failed:', uid, e);
     }
