@@ -1,139 +1,116 @@
 <!DOCTYPE html>
-<html lang="hi">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>RND Rewards - Earn Crypto | Professional Platform</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: 'Inter', sans-serif; background: #0a0a0f; min-height: 100vh; overflow-x: hidden; }
-        .bg-gradient { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: -2; background: linear-gradient(135deg, #0a0a0f 0%, #0f0f1a 50%, #0a0a0f 100%); }
-        .bg-glow { position: fixed; top: 20%; right: -10%; width: 500px; height: 500px; background: radial-gradient(circle, rgba(102,126,234,0.15) 0%, rgba(102,126,234,0) 70%); z-index: -1; animation: floatGlow 10s ease-in-out infinite; }
-        .bg-glow-2 { position: fixed; bottom: 10%; left: -10%; width: 400px; height: 400px; background: radial-gradient(circle, rgba(212,175,55,0.1) 0%, rgba(212,175,55,0) 70%); z-index: -1; animation: floatGlow 8s ease-in-out infinite reverse; }
-        @keyframes floatGlow { 0%,100% { transform: translate(0,0); opacity: 0.5; } 50% { transform: translate(30px,-20px); opacity: 0.8; } }
-        .container { max-width: 1200px; margin: 0 auto; padding: 40px 20px; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-        .card { background: rgba(20,20,30,0.8); backdrop-filter: blur(20px); border-radius: 32px; padding: 48px 40px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); border: 1px solid rgba(102,126,234,0.2); width: 100%; max-width: 500px; animation: slideUp 0.6s ease; }
-        @keyframes slideUp { from { opacity: 0; transform: translateY(30px); } to { opacity: 1; transform: translateY(0); } }
-        .logo { text-align: center; margin-bottom: 40px; }
-        .logo-icon { width: 70px; height: 70px; background: linear-gradient(135deg, rgba(102,126,234,0.2), rgba(118,75,162,0.2)); border-radius: 20px; display: flex; align-items: center; justify-content: center; margin: 0 auto 20px; border: 1px solid rgba(102,126,234,0.3); }
-        .logo-icon i { font-size: 35px; background: linear-gradient(135deg, #667eea, #764ba2); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-        .logo h1 { font-size: 32px; font-weight: 700; background: linear-gradient(135deg, #ffffff, #a78bfa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-        .logo p { color: #9ca3af; font-size: 14px; margin-top: 8px; }
-        .form-group { margin-bottom: 20px; position: relative; }
-        .form-group i { position: absolute; left: 16px; top: 50%; transform: translateY(-50%); color: #6b7280; font-size: 16px; }
-        .form-group input { width: 100%; padding: 14px 16px 14px 48px; background: rgba(10,10,20,0.8); border: 1px solid rgba(102,126,234,0.2); border-radius: 16px; font-size: 15px; color: white; transition: all 0.3s; }
-        .form-group input:focus { outline: none; border-color: #667eea; box-shadow: 0 0 0 3px rgba(102,126,234,0.1); }
-        .btn { width: 100%; padding: 14px; background: linear-gradient(135deg, #667eea, #764ba2); color: white; border: none; border-radius: 16px; font-size: 16px; font-weight: 600; cursor: pointer; transition: all 0.3s; }
-        .btn:hover { transform: translateY(-2px); box-shadow: 0 10px 25px rgba(102,126,234,0.3); }
-        .btn-google { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 16px; }
-        .btn-google:hover { background: rgba(255,255,255,0.1); transform: translateY(-2px); }
-        .btn-google i { color: #db4437; font-size: 18px; }
-        .divider { text-align: center; margin: 24px 0; position: relative; }
-        .divider::before { content: ''; position: absolute; top: 50%; left: 0; right: 0; height: 1px; background: rgba(102,126,234,0.2); }
-        .divider span { background: rgba(20,20,30,0.8); padding: 0 15px; position: relative; color: #9ca3af; font-size: 12px; }
-        .message { margin-top: 20px; padding: 14px; border-radius: 14px; text-align: center; font-size: 13px; animation: fadeIn 0.3s ease; display: none; }
-        .message.show { display: block; }
-        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-        .error { background: rgba(220,38,38,0.15); color: #f87171; border-left: 3px solid #ef4444; }
-        .success { background: rgba(16,185,129,0.15); color: #34d399; border-left: 3px solid #10b981; }
-        .info { background: rgba(59,130,246,0.15); color: #60a5fa; border-left: 3px solid #3b82f6; }
-        .link-text { text-align: center; margin-top: 28px; color: #9ca3af; font-size: 14px; }
-        .link-text a { color: #a78bfa; text-decoration: none; font-weight: 500; cursor: pointer; transition: color 0.2s; }
-        .link-text a:hover { color: #c4b5fd; }
-        .footer-note { text-align: center; margin-top: 30px; font-size: 11px; color: #6b7280; }
-        .footer-note i { margin-right: 5px; }
-        .notification-popup { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: linear-gradient(135deg, #1e293b, #0f172a); border-left: 4px solid #3b82f6; border-radius: 16px; padding: 16px 24px; max-width: 90%; width: 400px; z-index: 2000; box-shadow: 0 10px 25px rgba(0,0,0,0.3); animation: slideDown 0.4s ease-out; display: flex; align-items: center; gap: 15px; }
-        @keyframes slideDown { from { top: -100px; opacity: 0; } to { top: 20px; opacity: 1; } }
-        .notification-popup i { font-size: 28px; color: #3b82f6; }
-        .notification-content { flex: 1; }
-        .notification-title { font-weight: 700; color: white; margin-bottom: 5px; }
-        .notification-message { font-size: 12px; color: #94a3b8; line-height: 1.4; }
-        .notification-close { cursor: pointer; color: #64748b; font-size: 18px; }
-        @media (max-width: 480px) { .card { padding: 32px 24px; } .logo h1 { font-size: 28px; } }
-
-        .btn.loading { opacity: 0.7; pointer-events: none; }
-        .btn .spinner { display: none; width: 18px; height: 18px; border: 2px solid rgba(255,255,255,0.3); border-top-color: white; border-radius: 50%; animation: spin 0.8s linear infinite; margin-right: 8px; }
-        .btn.loading .spinner { display: inline-block; }
-        .btn.loading .btn-text { display: none; }
-        @keyframes spin { to { transform: rotate(360deg); } }
-    </style>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#050a17">
+    <title>RND Rewards — Earn RND | Ran Digital</title>
+    <meta name="description" content="Join RND Rewards: earn RND through referrals, spin wheel, social tasks and staking.">
+    <link rel="icon" href="https://raw.githubusercontent.com/test63947174-cyber/rnd/main/Rnd%20logo.png">
+    <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/test63947174-cyber/rnd/main/Rnd%20logo.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+    <link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
     <div class="bg-gradient"></div>
-    <div class="bg-glow"></div>
-    <div class="bg-glow-2"></div>
+    <div class="bg-grid"></div>
     <div id="notificationContainer"></div>
 
-    <div class="container">
-        <!-- ===== SIGNUP CARD ===== -->
-        <div class="card" id="signupCard">
-            <div class="logo">
-                <div class="logo-icon"><i class="fas fa-coins"></i></div>
-                <h1>RND Rewards</h1>
-                <p>Create Account & Start Earning</p>
+    <main class="auth-wrap">
+        <!-- LEFT: intro (desktop) -->
+        <section class="auth-hero">
+            <div class="eyebrow">RAN DIGITAL · BNB CHAIN</div>
+            <h2>Earn RND.<br><em>Every day.</em></h2>
+            <p>Invite friends, spin the wheel, complete social tasks and stake your RND for a 20% bonus.</p>
+            <div class="feature-list">
+                <div class="feature"><i class="fas fa-user-group"></i><div><b>Referral rewards</b><span>+2 RND for every direct friend, +1 RND for level 2</span></div></div>
+                <div class="feature"><i class="fas fa-dharmachakra"></i><div><b>Spin &amp; earn</b><span>Win up to 0.70 RND every 8 hours</span></div></div>
+                <div class="feature"><i class="fas fa-lock"></i><div><b>Staking bonus</b><span>Lock for 6 months and get +20%</span></div></div>
             </div>
+        </section>
+
+        <!-- SIGNUP -->
+        <div class="card" id="signupCard">
+                <div class="logo">
+                    <div class="logo-icon"><img src="https://raw.githubusercontent.com/test63947174-cyber/rnd/main/Rnd%20logo.png" alt="RND"></div>
+                    <h1>RND Rewards</h1>
+                    <p>Create your account &amp; start earning</p>
+                </div>
+
             <form id="signupForm">
-                <div class="form-group"><i class="fas fa-user"></i><input type="text" id="name" placeholder="Full Name" required></div>
-                <div class="form-group"><i class="fas fa-envelope"></i><input type="email" id="email" placeholder="Email Address" required></div>
-                <div class="form-group"><i class="fas fa-lock"></i><input type="password" id="password" placeholder="Password (min 6 characters)" required></div>
-                <div class="form-group"><i class="fas fa-gift"></i><input type="text" id="referralCode" placeholder="Referral Code (Optional)" autocomplete="off"></div>
-                <button type="submit" class="btn" id="signupBtn">
+                <div class="form-group"><i class="fas fa-user"></i><input type="text" id="name" placeholder="Full Name" autocomplete="name" required></div>
+                <div class="form-group"><i class="fas fa-envelope"></i><input type="email" id="email" placeholder="Email Address" autocomplete="email" required></div>
+                <div class="form-group has-toggle"><i class="fas fa-lock"></i><input type="password" id="password" placeholder="Password (min 6 characters)" autocomplete="new-password" required minlength="6"><button type="button" class="pw-toggle" data-for="password" aria-label="Show password"><i class="fas fa-eye"></i></button></div>
+                <div class="form-group"><i class="fas fa-gift"></i><input type="text" id="referralCode" placeholder="Referral Code (optional)" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+                <button type="submit" class="btn btn-gold" id="signupBtn">
                     <span class="spinner"></span>
                     <span class="btn-text"><i class="fas fa-rocket"></i> Create Account</span>
                 </button>
             </form>
-            <div class="divider"><span>OR CONTINUE WITH</span></div>
-            <button id="googleSignupBtn" class="btn btn-google"><i class="fab fa-google"></i> Google</button>
+            <div class="divider">OR</div>
+            <button id="googleSignupBtn" class="btn btn-google" type="button"><i class="fab fa-google"></i> Continue with Google</button>
             <div id="message" class="message"></div>
             <div class="link-text">Already have an account? <a onclick="showLogin()">Sign In</a></div>
-            <div class="footer-note"><i class="fas fa-shield-alt"></i> Secure Platform | 24/7 Support</div>
+            <div class="footer-note"><i class="fas fa-shield-halved"></i> Secure login · We never ask for your seed phrase</div>
         </div>
 
-        <!-- ===== LOGIN CARD ===== -->
+        <!-- LOGIN -->
         <div class="card" id="loginCard" style="display:none;">
-            <div class="logo">
-                <div class="logo-icon"><i class="fas fa-coins"></i></div>
-                <h1>Welcome Back</h1>
-                <p>Login to your account</p>
-            </div>
+                <div class="logo">
+                    <div class="logo-icon"><img src="https://raw.githubusercontent.com/test63947174-cyber/rnd/main/Rnd%20logo.png" alt="RND"></div>
+                    <h1>Welcome Back</h1>
+                    <p>Sign in to your account</p>
+                </div>
+
             <form id="loginForm">
-                <div class="form-group"><i class="fas fa-envelope"></i><input type="email" id="loginEmail" placeholder="Email Address" required></div>
-                <div class="form-group"><i class="fas fa-lock"></i><input type="password" id="loginPassword" placeholder="Password" required></div>
-                <button type="submit" class="btn" id="loginBtn">
+                <div class="form-group"><i class="fas fa-envelope"></i><input type="email" id="loginEmail" placeholder="Email Address" autocomplete="email" required></div>
+                <div class="form-group has-toggle"><i class="fas fa-lock"></i><input type="password" id="loginPassword" placeholder="Password" autocomplete="current-password" required><button type="button" class="pw-toggle" data-for="loginPassword" aria-label="Show password"><i class="fas fa-eye"></i></button></div>
+                <button type="submit" class="btn btn-gold" id="loginBtn">
                     <span class="spinner"></span>
-                    <span class="btn-text"><i class="fas fa-arrow-right"></i> Sign In</span>
+                    <span class="btn-text"><i class="fas fa-arrow-right-to-bracket"></i> Sign In</span>
                 </button>
             </form>
-            <div class="divider"><span>OR CONTINUE WITH</span></div>
-            <button id="googleLoginBtn" class="btn btn-google"><i class="fab fa-google"></i> Google</button>
+            <div class="divider">OR</div>
+            <button id="googleLoginBtn" class="btn btn-google" type="button"><i class="fab fa-google"></i> Continue with Google</button>
             <div id="loginMessage" class="message"></div>
             <div class="link-text"><a onclick="showForgotPassword()">Forgot Password?</a></div>
             <div class="link-text">New user? <a onclick="showSignup()">Create Account</a></div>
-            <div class="footer-note"><i class="fas fa-shield-alt"></i> Secure Platform | 24/7 Support</div>
+            <div class="footer-note"><i class="fas fa-shield-halved"></i> Secure login · We never ask for your seed phrase</div>
         </div>
 
-        <!-- ===== FORGOT PASSWORD CARD ===== -->
+        <!-- FORGOT PASSWORD -->
         <div class="card" id="forgotCard" style="display:none;">
-            <div class="logo">
-                <div class="logo-icon"><i class="fas fa-key"></i></div>
-                <h1>Reset Password</h1>
-                <p>Enter your email to reset password</p>
-            </div>
+                <div class="logo">
+                    <div class="logo-icon"><i class="fas fa-key"></i></div>
+                    <h1>Reset Password</h1>
+                    <p>Enter your email to get a reset link</p>
+                </div>
             <form id="forgotForm">
-                <div class="form-group"><i class="fas fa-envelope"></i><input type="email" id="forgotEmail" placeholder="Email Address" required></div>
-                <button type="submit" class="btn" id="forgotBtn">
+                <div class="form-group"><i class="fas fa-envelope"></i><input type="email" id="forgotEmail" placeholder="Email Address" autocomplete="email" required></div>
+                <button type="submit" class="btn btn-gold" id="forgotBtn">
                     <span class="spinner"></span>
                     <span class="btn-text"><i class="fas fa-paper-plane"></i> Send Reset Link</span>
                 </button>
             </form>
             <div id="forgotMessage" class="message"></div>
-            <div class="link-text"><a onclick="showLogin()">Back to Sign In</a></div>
-            <div class="footer-note"><i class="fas fa-shield-alt"></i> Secure Platform | 24/7 Support</div>
+            <div class="link-text"><a onclick="showLogin()">← Back to Sign In</a></div>
         </div>
-    </div>
+    </main>
 
+    <script>
+        /* Password dikhao / chhupao */
+        document.querySelectorAll('.pw-toggle').forEach(function (b) {
+            b.addEventListener('click', function () {
+                var inp = document.getElementById(b.getAttribute('data-for'));
+                var show = inp.type === 'password';
+                inp.type = show ? 'text' : 'password';
+                b.innerHTML = show ? '<i class="fas fa-eye-slash"></i>' : '<i class="fas fa-eye"></i>';
+                b.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+            });
+        });
+    </script>
     <script type="module" src="index.js"></script>
 </body>
 </html>
