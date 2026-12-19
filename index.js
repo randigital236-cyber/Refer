@@ -1,7 +1,14 @@
 /* ============================================================
    RND REWARDS — INDEX (Signup / Login / Forgot Password)
    Firebase Auth + Realtime Database
-   Referral logic: पूरी तरह जैसा था वैसा ही — कुछ नहीं बदला
+   Referral reward: Level-1 referrer +2 RND, Level-2 referrer +1 RND, new user +1 RND (same as before)
+   v2 (.com):
+   ✅ Official domain: app.rndrandigital.com (referral + email links)
+   ✅ User record is saved BEFORE the verification email (no "Account not found" accounts)
+   ✅ Referral credit is atomic (two signups at once no longer lose RND)
+   ✅ Referral code lookup without downloading every user
+   ✅ Google login: creates the account if missing, clear messages for blocked popups
+   ✅ Email verified status refreshed correctly after clicking the link
    ============================================================ */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
@@ -17,7 +24,7 @@ import {
     onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import {
-    getDatabase, ref, set, get, update
+    getDatabase, ref, set, get, update, runTransaction, query, orderByChild, equalTo, limitToFirst
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
 /* ---------- FIREBASE CONFIG ---------- */
@@ -36,50 +43,82 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-const OFFICIAL_DOMAIN = "https://app.randigital.in";
+/* Official website (purana .in domain ab use nahi hota) */
+const OFFICIAL_DOMAIN = "https://app.rndrandigital.com";
 const actionCodeSettings = {
-    url: OFFICIAL_DOMAIN + '/dashboard.html',
-    handleCodeInApp: true
+    url: OFFICIAL_DOMAIN + '/index.html',
+    handleCodeInApp: false
 };
 
+/* Form submit / Google flow chal raha ho to auto-redirect na kare */
+let flowBusy = false;
+
 /* ============================================================
-   AUTH STATE — Priority to Firebase emailVerified
+   SMALL HELPERS
    ============================================================ */
-onAuthStateChanged(auth, async (user) => {
-    if (!user) return;
+const $ = (id) => document.getElementById(id);
 
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text == null ? '' : String(text);
+    return div.innerHTML;
+}
+
+function setMessage(id, type, html) {
+    const el = $(id);
+    if (!el) return;
+    el.className = type ? `message show ${type}` : 'message';
+    el.innerHTML = html || '';
+}
+
+function setBtnLoading(btn, on) {
+    if (!btn) return;
+    btn.classList.toggle('loading', !!on);
+    btn.disabled = !!on;
+}
+
+function saveLocalSession(user, userData, fallbackName) {
     try {
-        const userRef = ref(db, 'users/' + user.uid);
-        const snapshot = await get(userRef);
-        const userData = snapshot.val();
+        localStorage.setItem('userReferralCode', userData?.referralCode || '');
+        localStorage.setItem('userName', userData?.name || fallbackName || user.displayName || 'User');
+        localStorage.setItem('userId', user.uid);
+        localStorage.setItem('userEmail', user.email || '');
+    } catch (_) { /* private mode */ }
+}
 
-        const isVerified = user.emailVerified === true;
+function goDashboard(delay = 0) {
+    setTimeout(() => { window.location.replace('dashboard.html'); }, delay);
+}
 
-        if (isVerified) {
-            if (userData && userData.emailVerified !== true) {
-                await update(userRef, { emailVerified: true });
-            }
-
-            localStorage.setItem('userReferralCode', userData?.referralCode || '');
-            localStorage.setItem('userName', userData?.name || user.displayName || 'User');
-            localStorage.setItem('userId', user.uid);
-            localStorage.setItem('userEmail', user.email || '');
-
-            window.location.href = 'dashboard.html';
+/* Verification email: pehle official domain ke saath, fail ho to Firebase ke default link ke saath */
+async function sendVerification(user) {
+    try {
+        await sendEmailVerification(user, actionCodeSettings);
+    } catch (err) {
+        if (err && (err.code === 'auth/unauthorized-continue-uri' || err.code === 'auth/invalid-continue-uri' || err.code === 'auth/missing-continue-uri')) {
+            await sendEmailVerification(user);
         } else {
-            console.log('Email not verified for:', user.email);
+            throw err;
         }
-    } catch (error) {
-        console.error('Auth state error:', error);
     }
-});
+    try { localStorage.setItem('rndVerifySentAt', String(Date.now())); } catch (_) {}
+}
+
+function canResendVerification() {
+    try {
+        const last = Number(localStorage.getItem('rndVerifySentAt')) || 0;
+        return Date.now() - last > 60 * 1000;
+    } catch (_) { return true; }
+}
 
 /* ============================================================
    NOTIFICATION POPUP
    ============================================================ */
 function showNotification(title, message) {
-    const container = document.getElementById('notificationContainer');
+    const container = $('notificationContainer');
+    if (!container) return;
     const popup = document.createElement('div');
     popup.className = 'notification-popup';
     popup.innerHTML = `
@@ -88,23 +127,32 @@ function showNotification(title, message) {
             <div class="notification-title">${title}</div>
             <div class="notification-message">${message}</div>
         </div>
-        <i class="fas fa-times notification-close" onclick="this.parentElement.remove()"></i>`;
+        <i class="fas fa-times notification-close"></i>`;
+    popup.querySelector('.notification-close').addEventListener('click', () => popup.remove());
     container.appendChild(popup);
-    setTimeout(() => popup.remove(), 8000);
+    setTimeout(() => popup.remove(), 9000);
 }
 
 /* ============================================================
-   REFERRAL CODE FROM URL
+   REFERRAL CODE FROM URL (localStorage me bhi yaad rakhta hai)
    ============================================================ */
+function normalizeCode(code) {
+    return String(code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
 function getReferralCodeFromURL() {
-    return new URLSearchParams(window.location.search).get('ref');
+    const fromUrl = normalizeCode(new URLSearchParams(window.location.search).get('ref'));
+    if (fromUrl) {
+        try { localStorage.setItem('rndRefCode', fromUrl); } catch (_) {}
+        return fromUrl;
+    }
+    try { return normalizeCode(localStorage.getItem('rndRefCode')); } catch (_) { return ''; }
 }
 
 function setReferralCodeFromURL() {
     const refCode = getReferralCodeFromURL();
-    if (refCode) {
-        document.getElementById('referralCode').value = refCode.toUpperCase();
-    }
+    const input = $('referralCode');
+    if (refCode && input && !input.value) input.value = refCode;
 }
 
 /* ============================================================
@@ -114,39 +162,90 @@ function generateReferralCode(userId) {
     return userId.substring(0, 8).toUpperCase();
 }
 
+/* Referral code -> uid (pehle chhota index, phir query, phir purana tareeka) */
+async function findUidByReferralCode(code) {
+    code = normalizeCode(code);
+    if (!code) return null;
+
+    try {
+        const idx = await get(ref(db, 'referralCodes/' + code));
+        if (idx.exists() && typeof idx.val() === 'string') return idx.val();
+    } catch (_) { /* rules me path allowed nahi — aage try */ }
+
+    try {
+        const q = query(ref(db, 'users'), orderByChild('referralCode'), equalTo(code), limitToFirst(1));
+        const snap = await get(q);
+        if (snap.exists()) return Object.keys(snap.val())[0];
+    } catch (_) { /* aage try */ }
+
+    try {
+        const snap = await get(ref(db, 'users'));
+        const users = snap.val() || {};
+        for (const uid in users) {
+            if (users[uid] && users[uid].referralCode === code) return uid;
+        }
+    } catch (_) {}
+    return null;
+}
+
+async function getReferredBy(uid) {
+    if (!uid) return null;
+    try {
+        const snap = await get(ref(db, `users/${uid}/referredBy`));
+        return snap.exists() ? snap.val() : null;
+    } catch (_) { return null; }
+}
+
+/* Atomic +amount (do log ek saath join karein to bhi sahi count) */
+async function addToNumber(path, amount) {
+    await runTransaction(ref(db, path), (cur) => {
+        const v = Number(cur) || 0;
+        return Math.round((v + amount) * 1e8) / 1e8;
+    });
+}
+
+/* Atomic list push (duplicate nahi hota) */
+async function addToList(path, uid) {
+    await runTransaction(ref(db, path), (cur) => {
+        let list = [];
+        if (Array.isArray(cur)) list = cur.filter(Boolean);
+        else if (cur && typeof cur === 'object') list = Object.values(cur).filter(Boolean);
+        if (list.includes(uid)) return;  // abort — pehle se hai
+        list.push(uid);
+        return list;
+    });
+}
+
 /* ============================================================
-   SAVE USER TO DATABASE — UNCHANGED
-   Referral logic exactly as original:
-   - New user with referrer → gets referralWallet: 1, totalEarned: 1
+   SAVE USER TO DATABASE
+   Referral logic same as before:
+   - New user with referrer → referralWallet: 1, totalEarned: 1
    - Level-1 referrer → +2 RND
    - Level-2 referrer → +1 RND
+   Returns { code, referrerFound }
    ============================================================ */
 async function saveUserToDatabase(user, name, referralCodeFromInput, isEmailVerified = false) {
-    const userReferralCode = generateReferralCode(user.uid);
-    let referredBy = null, level1Referrer = null, level2Referrer = null;
+    const userRef = ref(db, 'users/' + user.uid);
 
-    if (referralCodeFromInput) {
-        const usersRef = ref(db, 'users');
-        const snapshot = await get(usersRef);
-        const users = snapshot.val();
-        if (users) {
-            for (let uid in users) {
-                if (users[uid].referralCode === referralCodeFromInput.toUpperCase()) {
-                    referredBy = uid;
-                    if (users[uid].referredBy) {
-                        level1Referrer = users[uid].referredBy;
-                        if (users[level1Referrer] && users[level1Referrer].referredBy) {
-                            level2Referrer = users[level1Referrer].referredBy;
-                        }
-                    }
-                    break;
-                }
-            }
-        }
+    /* Record pehle se hai to dobara reward nahi */
+    const existing = await get(userRef);
+    if (existing.exists()) {
+        return { code: existing.val().referralCode || generateReferralCode(user.uid), referrerFound: !!existing.val().referredBy, existed: true };
+    }
+
+    const userReferralCode = generateReferralCode(user.uid);
+    const enteredCode = normalizeCode(referralCodeFromInput);
+    let referredBy = null, level1Referrer = null;
+
+    if (enteredCode && enteredCode !== userReferralCode) {
+        referredBy = await findUidByReferralCode(enteredCode);
+        if (referredBy === user.uid) referredBy = null;
+        if (referredBy) level1Referrer = await getReferredBy(referredBy);
+        if (level1Referrer === user.uid) level1Referrer = null;
     }
 
     const userData = {
-        name,
+        name: String(name || '').trim().slice(0, 60) || 'User',
         email: user.email,
         userId: user.uid,
         referralCode: userReferralCode,
@@ -161,102 +260,127 @@ async function saveUserToDatabase(user, name, referralCodeFromInput, isEmailVeri
         socialTasks: {}
     };
 
-    await set(ref(db, 'users/' + user.uid), userData);
-    await set(ref(db, 'referrals/' + user.uid), { level1: [], level2: [] });
+    await set(userRef, userData);
+    try { await set(ref(db, 'referrals/' + user.uid), { level1: [], level2: [] }); } catch (e) { console.warn('referrals init:', e); }
+    /* Chhota index taaki agli baar referral code turant mile (rules allow na karein to skip) */
+    try { await set(ref(db, 'referralCodes/' + userReferralCode), user.uid); } catch (_) {}
 
     if (referredBy) {
-        // Level-1 referrer ko +2 RND
-        const referrerRef = ref(db, 'users/' + referredBy);
-        const referrerSnap = await get(referrerRef);
-        if (referrerSnap.exists()) {
-            const referrer = referrerSnap.val();
-            await update(ref(db, 'users/' + referredBy), {
-                referralWallet: (referrer.referralWallet || 0) + 2,
-                totalEarned: (referrer.totalEarned || 0) + 2
-            });
+        try {
+            await addToNumber(`users/${referredBy}/referralWallet`, 2);
+            await addToNumber(`users/${referredBy}/totalEarned`, 2);
+            await addToList(`referrals/${referredBy}/level1`, user.uid);
+        } catch (e) { console.error('Level-1 referral credit error:', e); }
 
-            const level1Ref = ref(db, 'referrals/' + referredBy + '/level1');
-            const level1Data = await get(level1Ref);
-            let level1List = level1Data.val() || [];
-            if (!level1List.includes(user.uid)) {
-                level1List.push(user.uid);
-                await set(level1Ref, level1List);
-            }
-        }
-
-        // Level-2 referrer ko +1 RND
         if (level1Referrer) {
-            const level2UserRef = ref(db, 'users/' + level1Referrer);
-            const level2Snap = await get(level2UserRef);
-            if (level2Snap.exists()) {
-                const level2User = level2Snap.val();
-                await update(ref(db, 'users/' + level1Referrer), {
-                    referralWallet: (level2User.referralWallet || 0) + 1,
-                    totalEarned: (level2User.totalEarned || 0) + 1
-                });
-
-                const level2ListRef = ref(db, 'referrals/' + level1Referrer + '/level2');
-                const level2ListData = await get(level2ListRef);
-                let level2List = level2ListData.val() || [];
-                if (!level2List.includes(user.uid)) {
-                    level2List.push(user.uid);
-                    await set(level2ListRef, level2List);
-                }
-            }
+            try {
+                await addToNumber(`users/${level1Referrer}/referralWallet`, 1);
+                await addToNumber(`users/${level1Referrer}/totalEarned`, 1);
+                await addToList(`referrals/${level1Referrer}/level2`, user.uid);
+            } catch (e) { console.error('Level-2 referral credit error:', e); }
         }
     }
 
-    return userReferralCode;
+    return { code: userReferralCode, referrerFound: !!referredBy, enteredCode: !!enteredCode };
 }
 
 /* ============================================================
-   EMAIL VERIFICATION HANDLER
+   AUTH STATE — verified user ko dashboard bhejo
+   ============================================================ */
+onAuthStateChanged(auth, async (user) => {
+    if (!user || flowBusy) return;
+
+    try {
+        /* Email link click karne ke baad naya status lene ke liye */
+        try { await user.reload(); } catch (_) {}
+        const fresh = auth.currentUser;
+        if (!fresh || flowBusy) return;
+
+        if (fresh.emailVerified !== true) {
+            console.log('Email not verified for:', fresh.email);
+            return;
+        }
+
+        const userRef = ref(db, 'users/' + fresh.uid);
+        let snapshot = await get(userRef);
+
+        /* Record kisi wajah se nahi bana tha — ab bana dete hain */
+        if (!snapshot.exists()) {
+            await saveUserToDatabase(fresh, fresh.displayName || (fresh.email || '').split('@')[0], getReferralCodeFromURL(), true);
+            snapshot = await get(userRef);
+        }
+        const userData = snapshot.val();
+
+        if (userData && userData.status && userData.status !== 'active') {
+            setMessage('loginMessage', 'error', 'Account is blocked. Contact support.');
+            window.showLogin();
+            setMessage('loginMessage', 'error', 'Account is blocked. Contact support.');
+            return;
+        }
+
+        if (userData && userData.emailVerified !== true) {
+            try { await update(userRef, { emailVerified: true }); } catch (_) {}
+        }
+
+        saveLocalSession(fresh, userData);
+        goDashboard();
+    } catch (error) {
+        console.error('Auth state error:', error);
+    }
+});
+
+/* ============================================================
+   EMAIL VERIFICATION HANDLER (agar link seedha is page par aaye)
    ============================================================ */
 async function handleEmailVerification() {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('mode') !== 'verifyEmail') return;
+    const actionCode = params.get('oobCode');
+    if (!actionCode) return;
     try {
-        if (window.location.href.includes('mode=verifyEmail')) {
-            const actionCode = new URLSearchParams(window.location.search).get('oobCode');
-            if (actionCode) {
-                const user = auth.currentUser;
-                if (user) {
-                    await applyActionCode(auth, actionCode);
-                    await user.reload();
-                    if (user.emailVerified) {
-                        await update(ref(db, 'users/' + user.uid), { emailVerified: true });
-                        window.location.href = 'dashboard.html';
-                    }
-                } else {
-                    window.location.href = 'dashboard.html';
-                }
+        await applyActionCode(auth, actionCode);
+        history.replaceState(null, '', window.location.pathname);
+        if (auth.currentUser) {
+            await auth.currentUser.reload();
+            if (auth.currentUser.emailVerified) {
+                try { await update(ref(db, 'users/' + auth.currentUser.uid), { emailVerified: true }); } catch (_) {}
+                goDashboard();
+                return;
             }
         }
+        window.showLogin();
+        setMessage('loginMessage', 'success', '✅ Email verified! Please sign in.');
     } catch (error) {
         console.error("Verification error:", error);
+        window.showLogin();
+        setMessage('loginMessage', 'error', 'Verification link expired or already used. Please sign in to get a new link.');
     }
 }
 
 /* ============================================================
    NAVIGATION (Card switch)
    ============================================================ */
-window.showLogin = function() {
-    document.getElementById('signupCard').style.display = 'none';
-    document.getElementById('loginCard').style.display = 'block';
-    document.getElementById('forgotCard').style.display = 'none';
-    document.getElementById('loginMessage').className = 'message';
+window.showLogin = function () {
+    $('signupCard').style.display = 'none';
+    $('loginCard').style.display = 'block';
+    $('forgotCard').style.display = 'none';
+    setMessage('loginMessage', '', '');
 };
 
-window.showSignup = function() {
-    document.getElementById('signupCard').style.display = 'block';
-    document.getElementById('loginCard').style.display = 'none';
-    document.getElementById('forgotCard').style.display = 'none';
-    document.getElementById('message').className = 'message';
+window.showSignup = function () {
+    $('signupCard').style.display = 'block';
+    $('loginCard').style.display = 'none';
+    $('forgotCard').style.display = 'none';
+    setMessage('message', '', '');
     setReferralCodeFromURL();
 };
 
-window.showForgotPassword = function() {
-    document.getElementById('loginCard').style.display = 'none';
-    document.getElementById('forgotCard').style.display = 'block';
-    document.getElementById('forgotMessage').className = 'message';
+window.showForgotPassword = function () {
+    $('loginCard').style.display = 'none';
+    $('forgotCard').style.display = 'block';
+    setMessage('forgotMessage', '', '');
+    const le = $('loginEmail'), fe = $('forgotEmail');
+    if (le && fe && le.value && !fe.value) fe.value = le.value.trim();
 };
 
 setReferralCodeFromURL();
@@ -268,14 +392,23 @@ function getUserFriendlyError(errorCode) {
     const errors = {
         'auth/email-already-in-use': 'This email is already registered. Please login.',
         'auth/user-not-found': 'No account found with this email.',
-        'auth/wrong-password': 'Incorrect password. Please try again.',
+        'auth/wrong-password': 'Incorrect email or password. Please try again.',
+        'auth/invalid-credential': 'Incorrect email or password. Please try again.',
+        'auth/invalid-login-credentials': 'Incorrect email or password. Please try again.',
         'auth/weak-password': 'Password must be at least 6 characters.',
-        'auth/too-many-requests': 'Too many failed attempts. Please try again later.',
+        'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.',
         'auth/network-request-failed': 'Network error. Please check your internet connection.',
         'auth/invalid-email': 'Invalid email address.',
         'auth/user-disabled': 'This account has been disabled.',
         'auth/operation-not-allowed': 'This login method is not enabled.',
-        'auth/account-exists-with-different-credential': 'An account exists with this email. Please login with your password.'
+        'auth/account-exists-with-different-credential': 'An account exists with this email. Please login with your password.',
+        'auth/popup-blocked': 'Popup was blocked. Please allow popups, or open this site in Chrome/Safari.',
+        'auth/popup-closed-by-user': 'Google sign-in was closed. Please try again.',
+        'auth/cancelled-popup-request': 'Google sign-in was cancelled. Please try again.',
+        'auth/operation-not-supported-in-this-environment': 'Google sign-in does not work inside this app browser. Please open the link in Chrome or Safari, or use email & password.',
+        'auth/web-storage-unsupported': 'Google sign-in does not work inside this app browser. Please open the link in Chrome or Safari.',
+        'auth/unauthorized-domain': 'This website is not yet allowed for Google sign-in. Please use email & password, or contact support.',
+        'PERMISSION_DENIED': 'Server permission error. Please contact support.'
     };
     return errors[errorCode] || 'Something went wrong. Please try again.';
 }
@@ -283,181 +416,184 @@ function getUserFriendlyError(errorCode) {
 /* ============================================================
    SIGNUP FORM
    ============================================================ */
-document.getElementById('signupForm').addEventListener('submit', async (e) => {
+$('signupForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const name = document.getElementById('name').value;
-    const email = document.getElementById('email').value;
-    const password = document.getElementById('password').value;
-    const referralCode = document.getElementById('referralCode').value;
-    const messageDiv = document.getElementById('message');
-    const btn = document.getElementById('signupBtn');
+    const name = $('name').value.trim();
+    const email = $('email').value.trim();
+    const password = $('password').value;
+    const referralCode = $('referralCode').value;
+    const btn = $('signupBtn');
 
-    messageDiv.className = 'message';
+    setMessage('message', '', '');
 
-    if (password.length < 6) {
-        messageDiv.className = 'message show error';
-        messageDiv.innerHTML = 'Password must be at least 6 characters!';
-        return;
-    }
+    if (name.length < 2) { setMessage('message', 'error', 'Please enter your full name.'); return; }
+    if (password.length < 6) { setMessage('message', 'error', 'Password must be at least 6 characters!'); return; }
+    if (btn.disabled) return;
 
-    btn.classList.add('loading');
+    flowBusy = true;
+    setBtnLoading(btn, true);
     try {
         const userCredential = await createUserWithEmailAndPassword(auth, email, password);
         const user = userCredential.user;
-        await sendEmailVerification(user, actionCodeSettings);
-        await saveUserToDatabase(user, name, referralCode, false);
 
-        showNotification(
-            '📧 Verification Email Sent!',
-            `✅ Verification email sent to ${email}!<br><br>📌 Please check your Inbox or Spam folder.<br>🔗 Click the verification link to directly access your dashboard.`
-        );
+        /* 1) Pehle database me account (email fail ho to bhi account bana rahe) */
+        const saved = await saveUserToDatabase(user, name, referralCode, false);
 
-        messageDiv.className = 'message show info';
-        messageDiv.innerHTML = `<i class="fas fa-envelope"></i> ✅ Verification email sent!<br><br><strong>📧 Check your email inbox or spam folder</strong><br><br>Click the link in email - Dashboard will open automatically!`;
+        /* 2) Phir verification email */
+        let emailOk = true;
+        try { await sendVerification(user); } catch (err) { emailOk = false; console.error('Verification email error:', err); }
+
+        const refNote = saved.enteredCode && !saved.referrerFound
+            ? '<br><br>⚠️ Referral code not found — account created without a referrer.'
+            : (saved.referrerFound ? '<br><br>🎁 Referral applied: +1 RND added to your wallet.' : '');
+
+        if (emailOk) {
+            showNotification('📧 Verification Email Sent!',
+                `✅ Verification email sent to ${escapeHtml(email)}!<br><br>📌 Please check your Inbox or Spam folder.`);
+            setMessage('message', 'info',
+                `<i class="fas fa-envelope"></i> ✅ Account created! Verification email sent.<br><br><strong>📧 Check your email inbox or spam folder</strong><br><br>Click the link in the email, then sign in here.${refNote}`);
+        } else {
+            setMessage('message', 'info',
+                `✅ Account created!${refNote}<br><br>⚠️ Verification email could not be sent right now. Please <a onclick="showLogin()" style="color:#a78bfa;cursor:pointer;text-decoration:underline">sign in</a> after a minute to get a new link.`);
+        }
+        $('signupForm').reset();
+        setReferralCodeFromURL();
     } catch (error) {
-        messageDiv.className = 'message show error';
-        messageDiv.innerHTML = getUserFriendlyError(error.code);
+        setMessage('message', 'error', getUserFriendlyError(error.code));
+    } finally {
+        flowBusy = false;
+        setBtnLoading(btn, false);
     }
-    btn.classList.remove('loading');
 });
 
 /* ============================================================
    LOGIN FORM
    ============================================================ */
-document.getElementById('loginForm').addEventListener('submit', async (e) => {
+$('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = document.getElementById('loginEmail').value;
-    const password = document.getElementById('loginPassword').value;
-    const messageDiv = document.getElementById('loginMessage');
-    const btn = document.getElementById('loginBtn');
+    const email = $('loginEmail').value.trim();
+    const password = $('loginPassword').value;
+    const btn = $('loginBtn');
 
-    messageDiv.className = 'message';
-    btn.classList.add('loading');
+    setMessage('loginMessage', '', '');
+    if (btn.disabled) return;
+    flowBusy = true;
+    setBtnLoading(btn, true);
 
     try {
         const userCredential = await signInWithEmailAndPassword(auth, email, password);
         const user = userCredential.user;
+        try { await user.reload(); } catch (_) {}
 
-        if (!user.emailVerified) {
-            await sendEmailVerification(user, actionCodeSettings);
-            messageDiv.className = 'message show error';
-            messageDiv.innerHTML = '❌ Email not verified! A new verification link has been sent. Check your email.';
-            btn.classList.remove('loading');
+        if (!auth.currentUser.emailVerified) {
+            if (canResendVerification()) {
+                try {
+                    await sendVerification(auth.currentUser);
+                    setMessage('loginMessage', 'error', '❌ Email not verified! A new verification link has been sent. Check your inbox and spam folder.');
+                } catch (err) {
+                    setMessage('loginMessage', 'error', '❌ Email not verified! ' + getUserFriendlyError(err.code));
+                }
+            } else {
+                setMessage('loginMessage', 'error', '❌ Email not verified! A link was sent less than a minute ago. Please check your inbox and spam folder.');
+            }
             return;
         }
 
         const userRef = ref(db, 'users/' + user.uid);
-        const snapshot = await get(userRef);
+        let snapshot = await get(userRef);
+        if (!snapshot.exists()) {
+            await saveUserToDatabase(user, user.displayName || email.split('@')[0], getReferralCodeFromURL(), true);
+            snapshot = await get(userRef);
+        }
         const userData = snapshot.val();
 
-        if (userData && userData.status === 'active') {
-            localStorage.setItem('userReferralCode', userData.referralCode || '');
-            localStorage.setItem('userName', userData.name || 'User');
-            localStorage.setItem('userId', user.uid);
-            localStorage.setItem('userEmail', user.email || '');
-
-            messageDiv.className = 'message show success';
-            messageDiv.innerHTML = 'Login successful! Redirecting...';
-            setTimeout(() => { window.location.href = 'dashboard.html'; }, 1000);
+        if (userData && (!userData.status || userData.status === 'active')) {
+            if (userData.emailVerified !== true) { try { await update(userRef, { emailVerified: true }); } catch (_) {} }
+            saveLocalSession(user, userData);
+            setMessage('loginMessage', 'success', 'Login successful! Redirecting...');
+            goDashboard(700);
         } else {
-            messageDiv.className = 'message show error';
-            messageDiv.innerHTML = 'Account is blocked. Contact support.';
+            setMessage('loginMessage', 'error', 'Account is blocked. Contact support.');
         }
     } catch (error) {
-        messageDiv.className = 'message show error';
-        messageDiv.innerHTML = getUserFriendlyError(error.code);
+        setMessage('loginMessage', 'error', getUserFriendlyError(error.code));
+    } finally {
+        flowBusy = false;
+        setBtnLoading(btn, false);
     }
-    btn.classList.remove('loading');
 });
 
 /* ============================================================
-   GOOGLE SIGN-IN
+   GOOGLE SIGN-IN (signup aur login dono se — account na ho to ban jaata hai)
    ============================================================ */
 async function handleGoogleSignIn(isSignup = true) {
-    const messageDiv = isSignup
-        ? document.getElementById('message')
-        : document.getElementById('loginMessage');
-    const referralCode = isSignup
-        ? document.getElementById('referralCode').value
-        : null;
-    const btn = isSignup
-        ? document.getElementById('googleSignupBtn')
-        : document.getElementById('googleLoginBtn');
+    const msgId = isSignup ? 'message' : 'loginMessage';
+    const referralCode = isSignup ? $('referralCode').value : getReferralCodeFromURL();
+    const btn = isSignup ? $('googleSignupBtn') : $('googleLoginBtn');
+    if (btn.disabled) return;
 
-    messageDiv.className = 'message';
+    setMessage(msgId, '', '');
+    btn.disabled = true;
     btn.style.opacity = '0.7';
-    btn.style.pointerEvents = 'none';
+    flowBusy = true;
 
     try {
         const result = await signInWithPopup(auth, googleProvider);
         const user = result.user;
-        const name = user.displayName || user.email.split('@')[0];
+        const name = user.displayName || (user.email || '').split('@')[0];
         const userRef = ref(db, 'users/' + user.uid);
         const snapshot = await get(userRef);
 
         if (snapshot.exists()) {
             const userData = snapshot.val();
-            if (userData.status === 'active') {
-                localStorage.setItem('userReferralCode', userData.referralCode || '');
-                localStorage.setItem('userName', userData.name || name);
-                localStorage.setItem('userId', user.uid);
-                localStorage.setItem('userEmail', user.email || '');
-
-                messageDiv.className = 'message show success';
-                messageDiv.innerHTML = 'Login successful! Redirecting...';
-                setTimeout(() => { window.location.href = 'dashboard.html'; }, 1500);
+            if (!userData.status || userData.status === 'active') {
+                saveLocalSession(user, userData, name);
+                setMessage(msgId, 'success', 'Login successful! Redirecting...');
+                goDashboard(800);
             } else {
-                messageDiv.className = 'message show error';
-                messageDiv.innerHTML = 'Account is blocked. Contact support.';
+                setMessage(msgId, 'error', 'Account is blocked. Contact support.');
             }
-        } else if (isSignup) {
-            const userReferralCode = await saveUserToDatabase(user, name, referralCode, true);
-            messageDiv.className = 'message show success';
-            messageDiv.innerHTML = 'Account created! Redirecting...';
-
-            localStorage.setItem('userReferralCode', userReferralCode);
-            localStorage.setItem('userName', name);
-            localStorage.setItem('userId', user.uid);
-            localStorage.setItem('userEmail', user.email || '');
-
-            setTimeout(() => { window.location.href = 'dashboard.html'; }, 2500);
         } else {
-            messageDiv.className = 'message show error';
-            messageDiv.innerHTML = 'No account found. Please sign up first.';
+            const saved = await saveUserToDatabase(user, name, referralCode, true);
+            saveLocalSession(user, { referralCode: saved.code, name }, name);
+            const refNote = saved.enteredCode && !saved.referrerFound ? ' (Referral code not found)' : '';
+            setMessage(msgId, 'success', `Account created!${refNote} Redirecting...`);
+            goDashboard(1500);
         }
     } catch (error) {
-        messageDiv.className = 'message show error';
-        messageDiv.innerHTML = getUserFriendlyError(error.code) || 'Google sign in failed. Please try again.';
+        console.error('Google sign-in error:', error);
+        setMessage(msgId, 'error', getUserFriendlyError(error.code) || 'Google sign in failed. Please try again.');
+    } finally {
+        flowBusy = false;
+        btn.disabled = false;
+        btn.style.opacity = '1';
     }
-    btn.style.opacity = '1';
-    btn.style.pointerEvents = 'auto';
 }
 
-document.getElementById('googleSignupBtn').addEventListener('click', () => handleGoogleSignIn(true));
-document.getElementById('googleLoginBtn').addEventListener('click', () => handleGoogleSignIn(false));
+$('googleSignupBtn').addEventListener('click', () => handleGoogleSignIn(true));
+$('googleLoginBtn').addEventListener('click', () => handleGoogleSignIn(false));
 
 /* ============================================================
    FORGOT PASSWORD FORM
    ============================================================ */
-document.getElementById('forgotForm').addEventListener('submit', async (e) => {
+$('forgotForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = document.getElementById('forgotEmail').value;
-    const messageDiv = document.getElementById('forgotMessage');
-    const btn = document.getElementById('forgotBtn');
+    const email = $('forgotEmail').value.trim();
+    const btn = $('forgotBtn');
 
-    messageDiv.className = 'message';
-    btn.classList.add('loading');
+    setMessage('forgotMessage', '', '');
+    if (btn.disabled) return;
+    setBtnLoading(btn, true);
 
     try {
         await sendPasswordResetEmail(auth, email);
-        messageDiv.className = 'message show success';
-        messageDiv.innerHTML = 'Password reset email sent! Check your inbox.';
-        setTimeout(() => { window.showLogin(); }, 3000);
+        setMessage('forgotMessage', 'success', 'If this email is registered, a password reset link has been sent. Check your inbox and spam folder.');
+        setTimeout(() => { window.showLogin(); }, 4000);
     } catch (error) {
-        messageDiv.className = 'message show error';
-        messageDiv.innerHTML = getUserFriendlyError(error.code);
+        setMessage('forgotMessage', 'error', getUserFriendlyError(error.code));
+    } finally {
+        setBtnLoading(btn, false);
     }
-    btn.classList.remove('loading');
 });
 
 /* ============================================================
@@ -465,5 +601,4 @@ document.getElementById('forgotForm').addEventListener('submit', async (e) => {
    ============================================================ */
 handleEmailVerification();
 
-console.log('🔒 RND Rewards Index loaded');
-console.log('✅ Referral logic: UNCHANGED (Level-1: +2 RND, Level-2: +1 RND)');
+console.log('🔒 RND Rewards Index loaded — v2 (.com)');
