@@ -29,7 +29,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getAuth, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import {
-    getDatabase, ref, get, onValue, runTransaction
+    getDatabase, ref, get, set, onValue, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
 /* ---------- FIREBASE CONFIG ---------- */
@@ -62,6 +62,11 @@ const STAKING_CONFIG = {
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+
+/* Server ka time — phone ki ghadi aage/peeche ho to bhi hisaab sahi (Database Rules server time se check karte hain) */
+let serverOffset = 0;
+onValue(ref(db, '.info/serverTimeOffset'), (s) => { serverOffset = Number(s.val()) || 0; });
+const serverNow = () => Date.now() + serverOffset;
 
 /* ---------- STATE ---------- */
 let currentUser = null;
@@ -103,7 +108,7 @@ const calculateLockEndDate = (startMs) => {
     return d.getTime();
 };
 
-const calculateEligibleRelease = (stake, now = Date.now()) => {
+const calculateEligibleRelease = (stake, now = serverNow()) => {
     if (!stake) return { eligible: 0, released: 0, remaining: 0, status: 'locked', daysElapsed: 0 };
     const total = Number(stake.totalStakingAmount) || 0;
     const stored = Number(stake.releasedAmount) || 0;
@@ -132,7 +137,7 @@ const formatDate = (ms) => {
 
 const generateStakeId = () => {
     const rand = Math.random().toString(36).slice(2, 6).toUpperCase();
-    return `STK_${Date.now()}_${rand}`;
+    return `STK_${serverNow()}_${rand}`;
 };
 
 /* ============================================================
@@ -313,6 +318,7 @@ function loadUserData(user) {
             if (ls) ls.classList.add('hide');
 
             reconcileAllReleases().catch(e => console.warn('Reconcile:', e));
+            ensureReferralCodeIndex(data);
             renderAll();
         } else {
             showErrorAndLogout('Account not found. Please contact support.');
@@ -340,6 +346,18 @@ function loadUserData(user) {
             }, 3000);
         }
     });
+}
+
+/* Purane users ka referral code index (taaki unke link se join karne wale ko referrer mile) */
+let codeIndexChecked = false;
+async function ensureReferralCodeIndex(data) {
+    if (codeIndexChecked || !currentUser || !data?.referralCode) return;
+    codeIndexChecked = true;
+    try {
+        const r = ref(db, 'referralCodes/' + data.referralCode);
+        const snap = await get(r);
+        if (!snap.exists()) await set(r, currentUser.uid);
+    } catch (e) { console.warn('Referral code index:', e); }
 }
 
 /* ============================================================
@@ -386,7 +404,7 @@ function renderSocialTasksWarning() {
 
 function aggregateStakes() {
     let totalStaked = 0, totalBonus = 0, totalAvailable = 0, totalLocked = 0;
-    const now = Date.now();
+    const now = serverNow();
     for (const s of Object.values(stakes || {})) {
         const calc = calculateEligibleRelease(s, now);
         totalStaked += Number(s.principalAmount) || 0;
@@ -443,7 +461,7 @@ function renderActiveStakes() {
             </div>`;
         return;
     }
-    const now = Date.now();
+    const now = serverNow();
     container.innerHTML = list.map(s => renderStakeCard(s, now)).join('');
     startTicker();
 }
@@ -518,7 +536,7 @@ function renderHistory() {
         container.innerHTML = `<div class="empty-state"><i class="fas fa-inbox"></i><p>Your staking history will appear here.</p></div>`;
         return;
     }
-    const now = Date.now();
+    const now = serverNow();
     container.innerHTML = list.map(s => {
         const calc = calculateEligibleRelease(s, now);
         const color = calc.status === 'locked' ? '#facc15'
@@ -547,7 +565,7 @@ function startTicker() {
 }
 
 function updateCountdowns() {
-    const now = Date.now();
+    const now = serverNow();
     document.querySelectorAll('[data-countdown-to]').forEach(el => {
         const target = Number(el.getAttribute('data-countdown-to'));
         if (now >= target) {
@@ -764,7 +782,7 @@ window.confirmStake = async function() {
         confirmBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> PROCESSING...';
 
         if (!pendingRequestId) {
-            pendingRequestId = `REQ_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            pendingRequestId = `REQ_${serverNow()}_${Math.random().toString(36).slice(2, 8)}`;
         }
 
         const principal = roundTo(modalAmount);
@@ -772,7 +790,7 @@ window.confirmStake = async function() {
         const total = calculateTotalStaking(principal);
         const daily = calculateDailyRelease(total);
         const stakeId = generateStakeId();
-        const now = Date.now();
+        const now = serverNow();
         const lockEnd = calculateLockEndDate(now);
 
         const rootRef = ref(db, `users/${currentUser.uid}`);
@@ -967,7 +985,7 @@ async function reconcileAllReleases() {
     isReconciling = true;
 
     try {
-        const now = Date.now();
+        const now = serverNow();
         const stakeIds = Object.keys(stakes);
 
         for (const stakeId of stakeIds) {
@@ -1012,11 +1030,12 @@ async function applyReleaseCrashSafe(stakeId, newReleased) {
         stake.availableAmount = roundTo(capped);
         stake.remainingAmount = roundTo(total - capped);
         stake.status = stake.remainingAmount <= 0 ? 'completed' : 'releasing';
-        stake.lastReleaseAt = Date.now();
+        stake.lastReleaseAt = serverNow();
 
-        /* 2. Release wallet credit — same transaction */
+        /* 2. Release wallet credit — same transaction (Rules isi stake se milaan karte hain) */
         cur.releaseWallet = roundTo((Number(cur.releaseWallet) || 0) + actualDelta);
-        cur.lastReleaseCreditedAt = Date.now();
+        cur.lastReleaseStakeId = stakeId;
+        cur.lastReleaseCreditedAt = serverNow();
 
         /* 3. Sync totalBalance (derived) */
         cur.totalBalance = roundTo(
