@@ -53,6 +53,11 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
 
+/* Server ka time — phone ki ghadi aage/peeche ho to bhi hisaab sahi (Database Rules server time se check karte hain) */
+let serverOffset = 0;
+onValue(ref(db, '.info/serverTimeOffset'), (s) => { serverOffset = Number(s.val()) || 0; });
+const serverNow = () => Date.now() + serverOffset;
+
 /* ---------- STATE ---------- */
 let currentUser = null;
 let userData = null;
@@ -221,7 +226,7 @@ function checkCooldown() {
     const btn = document.getElementById('spinBtn');
     const badge = document.getElementById('timerBadge');
 
-    if (lastSpin > 0 && Date.now() - lastSpin < COOLDOWN_MS) {
+    if (lastSpin > 0 && serverNow() - lastSpin < COOLDOWN_MS) {
         startTimer(lastSpin + COOLDOWN_MS);
         if (btn) btn.disabled = true;
         if (badge) badge.style.display = 'inline-flex';
@@ -236,7 +241,7 @@ function startTimer(endAt) {
     if (timerInterval) clearInterval(timerInterval);
 
     function updateTimer() {
-        const remaining = endAt - Date.now();
+        const remaining = endAt - serverNow();
         if (remaining <= 0) {
             clearInterval(timerInterval);
             const btn = document.getElementById('spinBtn');
@@ -285,8 +290,8 @@ window.startSpin = async function () {
     if (isSpinning || !currentUser || !userData) return;
 
     const lastSpin = getLastSpin();
-    if (lastSpin > 0 && Date.now() - lastSpin < COOLDOWN_MS) {
-        const remaining = COOLDOWN_MS - (Date.now() - lastSpin);
+    if (lastSpin > 0 && serverNow() - lastSpin < COOLDOWN_MS) {
+        const remaining = COOLDOWN_MS - (serverNow() - lastSpin);
         const h = Math.floor(remaining / 3600000);
         const m = Math.floor((remaining % 3600000) / 60000);
         const s = Math.floor((remaining % 60000) / 1000);
@@ -301,7 +306,7 @@ window.startSpin = async function () {
 
     const randomIndex = Math.floor(Math.random() * SEGMENTS.length);
     const prize = SEGMENTS[randomIndex];
-    const spinTime = Date.now();
+    const spinTime = serverNow();
 
     /* Atomic: cooldown check + reward + lastSpinTime ek saath */
     let result;
@@ -317,7 +322,10 @@ window.startSpin = async function () {
         });
     } catch (err) {
         console.error('Spin save error:', err);
-        showResult('❌ Network error! Please check your internet and try again.', false);
+        const denied = /permission/i.test(String(err && (err.code || err.message)));
+        showResult(denied
+            ? '❌ Spin save nahi hua. Page refresh karke dobara try karein (phone ka date/time auto par rakhein).'
+            : '❌ Network error! Please check your internet and try again.', false);
         resetSpinButton();
         return;
     }
