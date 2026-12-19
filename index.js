@@ -24,7 +24,7 @@ import {
     onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import {
-    getDatabase, ref, set, get, update, runTransaction, query, orderByChild, equalTo, limitToFirst
+    getDatabase, ref, set, get, update, increment, query, orderByChild, equalTo, limitToFirst
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
 /* ---------- FIREBASE CONFIG ---------- */
@@ -196,23 +196,13 @@ async function getReferredBy(uid) {
     } catch (_) { return null; }
 }
 
-/* Atomic +amount (do log ek saath join karein to bhi sahi count) */
-async function addToNumber(path, amount) {
-    await runTransaction(ref(db, path), (cur) => {
-        const v = Number(cur) || 0;
-        return Math.round((v + amount) * 1e8) / 1e8;
-    });
-}
-
-/* Atomic list push (duplicate nahi hota) */
-async function addToList(path, uid) {
-    await runTransaction(ref(db, path), (cur) => {
-        let list = [];
-        if (Array.isArray(cur)) list = cur.filter(Boolean);
-        else if (cur && typeof cur === 'object') list = Object.values(cur).filter(Boolean);
-        if (list.includes(uid)) return;  // abort — pehle se hai
-        list.push(uid);
-        return list;
+/* Referrer ko reward + team list — ek hi atomic update me (Database Rules isi tareeke ko allow karte hain).
+   increment() server par jodta hai, isliye do log ek saath join karein to bhi count sahi rehta hai. */
+async function creditReferrer(referrerUid, newUid, level, amount) {
+    await update(ref(db), {
+        [`users/${referrerUid}/referralWallet`]: increment(amount),
+        [`users/${referrerUid}/totalEarned`]: increment(amount),
+        [`referrals/${referrerUid}/${level}/${newUid}`]: newUid
     });
 }
 
@@ -240,8 +230,6 @@ async function saveUserToDatabase(user, name, referralCodeFromInput, isEmailVeri
     if (enteredCode && enteredCode !== userReferralCode) {
         referredBy = await findUidByReferralCode(enteredCode);
         if (referredBy === user.uid) referredBy = null;
-        if (referredBy) level1Referrer = await getReferredBy(referredBy);
-        if (level1Referrer === user.uid) level1Referrer = null;
     }
 
     const userData = {
@@ -260,24 +248,21 @@ async function saveUserToDatabase(user, name, referralCodeFromInput, isEmailVeri
         socialTasks: {}
     };
 
+    /* 1) Apna record (referredBy ke saath) */
     await set(userRef, userData);
-    try { await set(ref(db, 'referrals/' + user.uid), { level1: [], level2: [] }); } catch (e) { console.warn('referrals init:', e); }
-    /* Chhota index taaki agli baar referral code turant mile (rules allow na karein to skip) */
+    /* 2) Referral code index — taaki agli baar code turant mile */
     try { await set(ref(db, 'referralCodes/' + userReferralCode), user.uid); } catch (_) {}
 
     if (referredBy) {
-        try {
-            await addToNumber(`users/${referredBy}/referralWallet`, 2);
-            await addToNumber(`users/${referredBy}/totalEarned`, 2);
-            await addToList(`referrals/${referredBy}/level1`, user.uid);
-        } catch (e) { console.error('Level-1 referral credit error:', e); }
+        /* 3) Level-1 referrer: +2 RND */
+        try { await creditReferrer(referredBy, user.uid, 'level1', 2); }
+        catch (e) { console.error('Level-1 referral credit error:', e); }
 
-        if (level1Referrer) {
-            try {
-                await addToNumber(`users/${level1Referrer}/referralWallet`, 1);
-                await addToNumber(`users/${level1Referrer}/totalEarned`, 1);
-                await addToList(`referrals/${level1Referrer}/level2`, user.uid);
-            } catch (e) { console.error('Level-2 referral credit error:', e); }
+        /* 4) Level-2 referrer: +1 RND (referrer ka referrer) */
+        level1Referrer = await getReferredBy(referredBy);
+        if (level1Referrer && level1Referrer !== user.uid) {
+            try { await creditReferrer(level1Referrer, user.uid, 'level2', 1); }
+            catch (e) { console.error('Level-2 referral credit error:', e); }
         }
     }
 
