@@ -30,6 +30,9 @@ import {
     get,
     update,
     push,
+    query,
+    orderByChild,
+    equalTo,
     set,
     onValue,
     runTransaction
@@ -55,6 +58,11 @@ const MIN_RELEASE_BALANCE = 5;
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getDatabase(app);
+
+/* Server ka time — phone ki ghadi aage/peeche ho to bhi hisaab sahi (Database Rules server time se check karte hain) */
+let serverOffset = 0;
+onValue(ref(db, '.info/serverTimeOffset'), (s) => { serverOffset = Number(s.val()) || 0; });
+const serverNow = () => Date.now() + serverOffset;
 
 /* ---------- STATE ---------- */
 let currentUser = null;
@@ -174,7 +182,7 @@ function getCooldownStatus() {
     const lastTime = getLastWithdrawalTime();
     if (lastTime === 0) return { canWithdraw: true, remainingMs: 0 };
     const nextEligible = lastTime + COOLDOWN_MS;
-    const remainingMs = nextEligible - Date.now();
+    const remainingMs = nextEligible - serverNow();
     return {
         canWithdraw: remainingMs <= 0,
         remainingMs: Math.max(0, remainingMs),
@@ -296,39 +304,54 @@ window.checkAddress = function(address) {
         '<span>✅ This address is available for withdrawal.</span>';
     hint.className = 'address-hint success';
     updateButtonState();
+    verifyAddressOnline(address);
     return true;
 };
 
 /* ============================================================
    LOAD DATA
    ============================================================ */
-async function loadGlobalAddresses() {
-    globalUsedAddresses = new Set();
+/* Address pehle use hua hai? (usedAddresses index se — poori withdrawal list padhne ki zarurat nahi) */
+async function isAddressUsed(addrLower) {
     try {
-        const withdrawalsRef = ref(db, 'withdrawals');
-        const snapshot = await get(withdrawalsRef);
-        snapshot.forEach((childSnap) => {
-            const data = childSnap.val();
-            if (data && data.walletAddress) {
-                globalUsedAddresses.add(String(data.walletAddress).toLowerCase().trim());
-            }
-        });
-    } catch (e) {
-        console.warn('Could not load global addresses:', e);
+        const snap = await get(ref(db, 'usedAddresses/' + addrLower));
+        if (snap.exists()) return true;
+    } catch (e) { console.warn('usedAddresses check failed:', e); }
+    /* Purane records (index banne se pehle ke) — sirf apni list me dekh sakte hain */
+    return userWithdrawals.some(w => String(w.walletAddress || '').toLowerCase().trim() === addrLower);
+}
+
+let addrCheckSeq = 0;
+async function verifyAddressOnline(address) {
+    const addrLower = String(address || '').trim().toLowerCase();
+    if (!/^0x[a-f0-9]{40}$/.test(addrLower)) return;
+    const seq = ++addrCheckSeq;
+    const used = await isAddressUsed(addrLower);
+    if (seq !== addrCheckSeq) return;
+    if (used) {
+        globalUsedAddresses.add(addrLower);
+        const addrEl = document.getElementById('address');
+        if (addrEl && addrEl.value.trim().toLowerCase() === addrLower) checkAddress(addrEl.value);
     }
+}
+
+async function loadGlobalAddresses() {
+    /* Ab address ek-ek karke check hota hai (verifyAddressOnline) */
+    globalUsedAddresses = new Set();
 }
 
 async function loadUserWithdrawals() {
     userWithdrawals = [];
     try {
-        const withdrawalsRef = ref(db, 'withdrawals');
-        const snapshot = await get(withdrawalsRef);
+        /* Sirf apni withdrawals (Database Rules dusron ki list padhne nahi dete) */
+        const q = query(ref(db, 'withdrawals'), orderByChild('uid'), equalTo(currentUser.uid));
+        const snapshot = await get(q);
+        const list = [];
         snapshot.forEach((childSnap) => {
             const data = childSnap.val();
-            if (data && data.uid === currentUser.uid) {
-                userWithdrawals.push({ id: childSnap.key, ...data });
-            }
+            if (data && data.uid === currentUser.uid) list.push({ id: childSnap.key, ...data });
         });
+        userWithdrawals = list;
         userWithdrawals.sort((a, b) => {
             const ta = Number(a.createdAt) || new Date(a.date || 0).getTime() || 0;
             const tb = Number(b.createdAt) || new Date(b.date || 0).getTime() || 0;
@@ -415,9 +438,10 @@ async function repairMissingGlobalRecords() {
                     walletAddress: r.walletAddress || '',
                     status: 'pending',
                     rejectReason: null,
-                    createdAt: r.createdAt || Date.now(),
+                    createdAt: r.createdAt || serverNow(),
                     date: r.date || new Date().toISOString()
-                }
+                },
+                [`usedAddresses/${String(r.walletAddress || '').trim().toLowerCase()}`]: currentUser.uid
             });
             repaired++;
         } catch (e) { console.warn('Repair failed:', e); }
@@ -509,7 +533,7 @@ async function submitWithdrawal() {
     updateButtonState();
 
     /* Generate unique request ID */
-    const requestId = `WD_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const requestId = `WD_${serverNow()}_${Math.random().toString(36).slice(2, 10)}`;
 
     /* Pre-generate global withdrawal key */
     const withdrawalKey = push(ref(db, 'withdrawals')).key;
@@ -522,15 +546,7 @@ async function submitWithdrawal() {
 
     try {
         /* ---------- FRESH GLOBAL ADDRESS CHECK ---------- */
-        const allWithdrawalsSnap = await get(ref(db, 'withdrawals'));
-        let addressAlreadyUsed = false;
-        allWithdrawalsSnap.forEach(child => {
-            const d = child.val();
-            if (d && d.walletAddress &&
-                String(d.walletAddress).trim().toLowerCase() === normalizedAddress) {
-                addressAlreadyUsed = true;
-            }
-        });
+        const addressAlreadyUsed = await isAddressUsed(normalizedAddress);
 
         if (addressAlreadyUsed) {
             msgDiv.innerHTML = '<div class="warning">⚠️ This wallet address has already been used.</div>';
@@ -564,7 +580,7 @@ async function submitWithdrawal() {
             const lastWithdrawalAt = Number(current.lastWithdrawalAt) || 0;
             const lastWasRejected = rejectedLastId && current.lastWithdrawalRequestId === rejectedLastId;
             if (!lastWasRejected && lastWithdrawalAt > 0 &&
-                Date.now() - lastWithdrawalAt < COOLDOWN_MS) {
+                serverNow() - lastWithdrawalAt < COOLDOWN_MS) {
                 return;   // abort
             }
 
@@ -586,7 +602,7 @@ async function submitWithdrawal() {
                 walletAddress: address,
                 status: 'pending',
                 rejectReason: null,
-                createdAt: Date.now(),
+                createdAt: serverNow(),
                 date: new Date().toISOString()
             };
 
@@ -595,7 +611,7 @@ async function submitWithdrawal() {
 
             /* Store request info for recovery */
             current.lastWithdrawalRequestId = requestId;
-            current.lastWithdrawalAt = Date.now();
+            current.lastWithdrawalAt = serverNow();
 
             return current;
         });
@@ -621,8 +637,8 @@ async function submitWithdrawal() {
             }
 
             const verifyLast = Number(verifyData.lastWithdrawalAt) || 0;
-            if (!rejectedLastId && verifyLast > 0 && Date.now() - verifyLast < COOLDOWN_MS) {
-                const remaining = COOLDOWN_MS - (Date.now() - verifyLast);
+            if (!rejectedLastId && verifyLast > 0 && serverNow() - verifyLast < COOLDOWN_MS) {
+                const remaining = COOLDOWN_MS - (serverNow() - verifyLast);
                 msgDiv.innerHTML = `<div class="error">❌ Cooldown active. Next withdrawal in ${formatCooldown(remaining)}.</div>`;
                 return;
             }
@@ -656,7 +672,8 @@ async function submitWithdrawal() {
         };
 
         await update(ref(db), {
-            [`withdrawals/${withdrawalKey}`]: withdrawalData
+            [`withdrawals/${withdrawalKey}`]: withdrawalData,
+            [`usedAddresses/${normalizedAddress}`]: currentUser.uid
         });
 
         /* ---------- LOCAL SUCCESS ---------- */
@@ -709,7 +726,8 @@ async function submitWithdrawal() {
                         rejectReason: null,
                         createdAt: existingRequest.createdAt,
                         date: existingRequest.date
-                    }
+                    },
+                    [`usedAddresses/${normalizedAddress}`]: currentUser.uid
                 });
 
                 globalUsedAddresses.add(normalizedAddress);
