@@ -65,6 +65,7 @@ let userWithdrawals = [];
 let isProcessing = false;
 let tickTimer = null;
 let dataReady = false;
+let withdrawalsLoaded = false;
 
 /* ============================================================
    LOADING SCREEN
@@ -132,9 +133,20 @@ function getReleaseWallet() {
 /* ============================================================
    LAST WITHDRAWAL TIME — filter rejected/cancelled
    ============================================================ */
+/* Last withdrawal ka requestId agar admin ne reject/cancel kar diya ho to wahi id lautao */
+function getRejectedLastRequestId() {
+    const lastId = userData?.lastWithdrawalRequestId;
+    if (!lastId) return null;
+    const g = userWithdrawals.find(w => w && w.requestId === lastId);
+    const statusFromGlobal = g && g.status;
+    const statusFromUser = userData?.withdrawalRequests?.[lastId]?.status;
+    const st = statusFromGlobal || statusFromUser;
+    return (st === 'rejected' || st === 'cancelled') ? lastId : null;
+}
+
 function getLastWithdrawalTime() {
-    /* Primary source: userData.lastWithdrawalAt (numeric) */
-    const storedLast = Number(userData?.lastWithdrawalAt) || 0;
+    /* Primary source: userData.lastWithdrawalAt (numeric) — reject/cancel hua ho to cooldown nahi */
+    const storedLast = getRejectedLastRequestId() ? 0 : (Number(userData?.lastWithdrawalAt) || 0);
 
     /* Fallback: derive from userWithdrawals list */
     if (storedLast > 0) return storedLast;
@@ -322,6 +334,7 @@ async function loadUserWithdrawals() {
             const tb = Number(b.createdAt) || new Date(b.date || 0).getTime() || 0;
             return tb - ta;
         });
+        withdrawalsLoaded = true;
         displayWithdrawalStatus(userWithdrawals);
     } catch (e) {
         console.warn('Could not load user withdrawals:', e);
@@ -337,7 +350,7 @@ function displayWithdrawalStatus(withdrawals) {
         return;
     }
 
-    container.innerHTML = '';
+    let out = '';
     withdrawals.forEach((wd) => {
         let statusClass = 'status-pending';
         let statusText = '⏳ Pending';
@@ -356,10 +369,10 @@ function displayWithdrawalStatus(withdrawals) {
             <div class="status-item">
                 <div class="status-header">
                     <div>
-                        <span class="status-amount">${wd.amount} RND</span>
+                        <span class="status-amount">${escapeHtml(String(Number(wd.amount) || 0))} RND</span>
                         <div class="status-date">
                             <i class="far fa-calendar-alt"></i>
-                            ${new Date(wd.date || wd.createdAt).toLocaleString('hi-IN')}
+                            ${formatWdDate(wd)}
                         </div>
                     </div>
                     <span class="status-badge ${statusClass}">${statusText}</span>
@@ -372,8 +385,44 @@ function displayWithdrawalStatus(withdrawals) {
             html += `<div class="reject-reason"><i class="fas fa-info-circle"></i> <strong>Reason:</strong> ${escapeHtml(wd.rejectReason)}</div>`;
         }
         html += `</div>`;
-        container.innerHTML += html;
+        out += html;
     });
+    container.innerHTML = out;
+}
+
+function formatWdDate(wd) {
+    const t = Number(wd.createdAt) || new Date(wd.date || 0).getTime();
+    return t ? new Date(t).toLocaleString('hi-IN') : '—';
+}
+
+/* User ke paas request hai par admin list me nahi (pehle network toot gaya tha) — repair */
+async function repairMissingGlobalRecords() {
+    if (!withdrawalsLoaded || !currentUser) return;   // list load nahi hui to kuch na chhuein
+    const reqs = userData?.withdrawalRequests || {};
+    const known = new Set(userWithdrawals.map(w => w.requestId).filter(Boolean));
+    let repaired = 0;
+    for (const r of Object.values(reqs)) {
+        if (!r || !r.requestId || !r.withdrawalId || known.has(r.requestId)) continue;
+        if (r.status && r.status !== 'pending') continue;
+        try {
+            await update(ref(db), {
+                [`withdrawals/${r.withdrawalId}`]: {
+                    requestId: r.requestId,
+                    withdrawalId: r.withdrawalId,
+                    uid: currentUser.uid,
+                    amount: Number(r.amount) || WITHDRAW_AMOUNT,
+                    walletType: 'releaseWallet',
+                    walletAddress: r.walletAddress || '',
+                    status: 'pending',
+                    rejectReason: null,
+                    createdAt: r.createdAt || Date.now(),
+                    date: r.date || new Date().toISOString()
+                }
+            });
+            repaired++;
+        } catch (e) { console.warn('Repair failed:', e); }
+    }
+    if (repaired) await loadUserWithdrawals();
 }
 
 function updateReleaseWalletDisplay() {
@@ -491,26 +540,32 @@ async function submitWithdrawal() {
 
         /* ---------- ATOMIC USER TRANSACTION ---------- */
         const userRef = ref(db, `users/${currentUser.uid}`);
+        const rejectedLastId = getRejectedLastRequestId();
 
         const transactionResult = await runTransaction(userRef, current => {
             if (!current) return current;
 
+            /* NOTE: undefined lautane se transaction abort hota hai
+               (pehle "return current" tha — wo abort nahi, khaali commit karta tha) */
+
             /* Idempotency: if this request was already processed, skip */
             if (current.lastWithdrawalRequestId === requestId) {
-                return current;
+                return;
             }
 
             /* Fresh release wallet balance */
             const currentRelease = Number(current.releaseWallet) || 0;
-            if (currentRelease < WITHDRAW_AMOUNT) {
-                return current;   // abort
+            if (currentRelease < WITHDRAW_AMOUNT - 1e-9) {
+                return;   // abort
             }
 
-            /* Fresh cooldown check from server-stored numeric timestamp */
+            /* Fresh cooldown check from server-stored numeric timestamp
+               (pichhli request reject/cancel hui ho to cooldown nahi) */
             const lastWithdrawalAt = Number(current.lastWithdrawalAt) || 0;
-            if (lastWithdrawalAt > 0 &&
+            const lastWasRejected = rejectedLastId && current.lastWithdrawalRequestId === rejectedLastId;
+            if (!lastWasRejected && lastWithdrawalAt > 0 &&
                 Date.now() - lastWithdrawalAt < COOLDOWN_MS) {
-                return current;   // abort
+                return;   // abort
             }
 
             /* Ensure request collection exists */
@@ -518,7 +573,7 @@ async function submitWithdrawal() {
 
             /* Prevent duplicate active request */
             if (current.withdrawalRequests[requestId]) {
-                return current;
+                return;
             }
 
             /* Durable user-side request record */
@@ -566,7 +621,7 @@ async function submitWithdrawal() {
             }
 
             const verifyLast = Number(verifyData.lastWithdrawalAt) || 0;
-            if (verifyLast > 0 && Date.now() - verifyLast < COOLDOWN_MS) {
+            if (!rejectedLastId && verifyLast > 0 && Date.now() - verifyLast < COOLDOWN_MS) {
                 const remaining = COOLDOWN_MS - (Date.now() - verifyLast);
                 msgDiv.innerHTML = `<div class="error">❌ Cooldown active. Next withdrawal in ${formatCooldown(remaining)}.</div>`;
                 return;
@@ -693,16 +748,19 @@ async function submitWithdrawal() {
 /* ============================================================
    BIND EVENTS
    ============================================================ */
+let eventsBound = false;
 function bindEvents() {
+    if (eventsBound) return;
+    eventsBound = true;
     const btn = document.getElementById('withdrawBtn');
     if (btn) btn.addEventListener('click', submitWithdrawal);
 
-    const addressInput = document.getElementById('address');
-    if (addressInput) {
-        addressInput.addEventListener('input', function () {
-            checkAddress(this.value);
-        });
-    }
+    /* address input par oninput pehle se index HTML me hai — dobara listener nahi */
+
+    /* Admin ne status badla ho to tab par wapas aate hi dikh jaaye */
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && currentUser && !isProcessing) loadUserWithdrawals().then(updateCooldownUI);
+    });
 
     if (tickTimer) clearInterval(tickTimer);
     tickTimer = setInterval(() => {
@@ -720,12 +778,15 @@ onAuthStateChanged(auth, async (user) => {
     }
     currentUser = user;
 
-    await loadGlobalAddresses();
     attachUserListener(user.uid);
-    await loadUserWithdrawals();
-
     bindEvents();
+    await Promise.all([loadGlobalAddresses(), loadUserWithdrawals()]);
+    updateCooldownUI();
+    const addr = document.getElementById('address');
+    if (addr && addr.value) checkAddress(addr.value);
     updateButtonState();
+    if (userData) repairMissingGlobalRecords().catch(() => {});
+    else setTimeout(() => repairMissingGlobalRecords().catch(() => {}), 3000);
 
     if (userData && !dataReady) {
         dataReady = true;
@@ -779,7 +840,7 @@ window.addEventListener('beforeunload', () => {
     if (tickTimer) clearInterval(tickTimer);
 });
 
-console.log('💸 RND Withdraw loaded — FINAL');
+console.log('💸 RND Withdraw loaded — v2');
 console.log('✅ Atomic transaction on releaseWallet');
 console.log('✅ Durable user-side request record');
 console.log('✅ Network-error recovery');
