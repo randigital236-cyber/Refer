@@ -3,13 +3,19 @@
    - 6 segments: 0.70, 0.30, 0.12 (duplicated)
    - Cooldown: 8 hours between spins
    - Rewards: spinWallet + totalEarned
-   - Loading screen: data आने तक spinner
+   v2:
+   ✅ Wheel ab usi inaam par rukta hai jo milta hai (pehle pointer galat segment dikhata tha)
+   ✅ Reward + cooldown ek hi atomic transaction me (staking ke baad purana balance wapas nahi aata,
+      do tab se double spin nahi hota)
+   ✅ Balance live update, 2 decimal me
+   ✅ Timer background tab me bhi sahi chalta hai
+   ✅ Wheel mobile / HD screen par sharp
    ============================================================ */
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getAuth, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import {
-    getDatabase, ref, get, update
+    getDatabase, ref, onValue, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
 /* ---------- FIREBASE CONFIG ---------- */
@@ -39,6 +45,9 @@ const SEGMENTS = [
 const PI = Math.PI;
 const TAU = 2 * PI;
 const segmentAngle = TAU / SEGMENTS.length;
+const POINTER_ANGLE = -PI / 2;          // pointer wheel ke upar hai
+const SPIN_DURATION = 4200;
+const FULL_TURNS = 7;
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -50,10 +59,15 @@ let userData = null;
 let isSpinning = false;
 let timerInterval = null;
 let dataReady = false;
+let unsubUser = null;
 
-let canvas = document.getElementById("wheelCanvas");
-let ctx = canvas.getContext("2d");
+const canvas = document.getElementById("wheelCanvas");
+const ctx = canvas.getContext("2d");
 let currentAngle = 0;
+let SIZE = 300;   // CSS pixels
+
+const round8 = (n) => Math.round((Number(n) || 0) * 1e8) / 1e8;
+const fmt2 = (n) => (Number(n) || 0).toFixed(2);
 
 /* ============================================================
    LOADING SCREEN HELPERS
@@ -71,24 +85,37 @@ function showLoadingError() {
     if (err) err.style.display = 'block';
 }
 
-/* 8-second timeout safety */
 setTimeout(() => {
     if (!dataReady) showLoadingError();
-}, 8000);
+}, 10000);
+
+/* ============================================================
+   CANVAS SETUP — HD screens par sharp wheel
+   ============================================================ */
+function setupCanvas() {
+    const cssW = Math.round(canvas.getBoundingClientRect().width) || 300;
+    SIZE = cssW;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssW * dpr);
+    canvas.style.height = cssW + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawWheel();
+}
 
 /* ============================================================
    DRAW WHEEL
    ============================================================ */
 function drawWheel() {
-    const width = canvas.width;
-    const height = canvas.height;
+    const width = SIZE;
+    const height = SIZE;
     const centerX = width / 2;
     const centerY = height / 2;
     const radius = width / 2 - 10;
+    const fontSize = Math.max(11, Math.round(SIZE / 21));
 
     ctx.clearRect(0, 0, width, height);
 
-    /* Segments */
     for (let i = 0; i < SEGMENTS.length; i++) {
         const start = i * segmentAngle + currentAngle;
         const end = start + segmentAngle;
@@ -96,21 +123,21 @@ function drawWheel() {
         ctx.beginPath();
         ctx.moveTo(centerX, centerY);
         ctx.arc(centerX, centerY, radius, start, end);
+        ctx.closePath();
         ctx.fillStyle = SEGMENTS[i].color;
         ctx.fill();
         ctx.strokeStyle = "rgba(255,255,255,0.35)";
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        /* Text */
         ctx.save();
         ctx.translate(centerX, centerY);
         ctx.rotate(start + segmentAngle / 2);
         ctx.fillStyle = "#1f2937";
-        ctx.font = "bold 14px Inter";
-        ctx.shadowBlur = 0;
+        ctx.font = `bold ${fontSize}px Inter, sans-serif`;
         ctx.textAlign = "right";
-        ctx.fillText(SEGMENTS[i].name, radius - 20, 5);
+        ctx.textBaseline = "middle";
+        ctx.fillText(SEGMENTS[i].name, radius - 16, 0);
         ctx.restore();
     }
 
@@ -123,133 +150,147 @@ function drawWheel() {
     ctx.lineWidth = 4;
     ctx.stroke();
 
-    /* Inner dot */
     ctx.beginPath();
     ctx.arc(centerX, centerY, 8, 0, TAU);
     ctx.fillStyle = "#667eea";
     ctx.fill();
 
-    /* Pointer */
+    /* Pointer (top) */
     ctx.beginPath();
-    ctx.moveTo(centerX - 12, 14);
-    ctx.lineTo(centerX, 2);
-    ctx.lineTo(centerX + 12, 14);
+    ctx.moveTo(centerX - 13, 4);
+    ctx.lineTo(centerX + 13, 4);
+    ctx.lineTo(centerX, 26);
     ctx.closePath();
     ctx.fillStyle = "#dc2626";
     ctx.fill();
-    ctx.strokeStyle = "rgba(255,255,255,0.5)";
+    ctx.strokeStyle = "rgba(255,255,255,0.8)";
     ctx.lineWidth = 2;
     ctx.stroke();
 }
 
-/* Initial draw */
-drawWheel();
+setupCanvas();
+let resizeT;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (!isSpinning) setupCanvas(); }, 150); });
+
+/* Segment `index` ka center pointer ke neeche lane wala angle */
+function angleForSegment(index) {
+    /* chhota random offset taaki har baar bilkul center par na ruke */
+    const jitter = (Math.random() - 0.5) * segmentAngle * 0.6;
+    const a = POINTER_ANGLE - (index * segmentAngle + segmentAngle / 2) + jitter;
+    return ((a % TAU) + TAU) % TAU;
+}
 
 /* ============================================================
-   AUTH
+   AUTH + LIVE USER DATA
    ============================================================ */
-onAuthStateChanged(auth, async (user) => {
+onAuthStateChanged(auth, (user) => {
     if (!user) {
-        window.location.href = 'index.html';
+        window.location.replace('index.html');
         return;
     }
     currentUser = user;
-    await loadUserData();
-    checkCooldown();
-
-    /* ⭐ Data आया — loading hide करो */
-    if (!dataReady) {
-        dataReady = true;
-        hideLoadingScreen();
-    }
+    if (unsubUser) unsubUser();
+    unsubUser = onValue(ref(db, 'users/' + user.uid), (snap) => {
+        if (!snap.exists()) {
+            window.location.replace('index.html');
+            return;
+        }
+        userData = snap.val() || {};
+        const sw = document.getElementById('spinWallet');
+        if (sw) sw.innerText = fmt2(userData.spinWallet);
+        if (!isSpinning) checkCooldown();
+        if (!dataReady) {
+            dataReady = true;
+            hideLoadingScreen();
+        }
+    }, (error) => {
+        console.error('DB error:', error);
+        showLoadingError();
+    });
 });
-
-async function loadUserData() {
-    const snap = await get(ref(db, 'users/' + currentUser.uid));
-    userData = snap.val();
-    if (!userData) {
-        userData = { spinWallet: 0, totalEarned: 0, lastSpinTime: 0 };
-    }
-    if (!userData.lastSpinTime) userData.lastSpinTime = 0;
-    document.getElementById('spinWallet').innerText = userData.spinWallet || 0;
-}
 
 /* ============================================================
    COOLDOWN
    ============================================================ */
-function checkCooldown() {
-    const lastSpin = userData.lastSpinTime || 0;
-    const now = Date.now();
+function getLastSpin() {
+    return Number(userData?.lastSpinTime) || 0;
+}
 
-    if (lastSpin > 0 && (now - lastSpin) < COOLDOWN_MS) {
-        const remaining = COOLDOWN_MS - (now - lastSpin);
-        startTimer(remaining);
-        document.getElementById('spinBtn').disabled = true;
-        document.getElementById('timerBadge').style.display = 'inline-flex';
+function checkCooldown() {
+    const lastSpin = getLastSpin();
+    const btn = document.getElementById('spinBtn');
+    const badge = document.getElementById('timerBadge');
+
+    if (lastSpin > 0 && Date.now() - lastSpin < COOLDOWN_MS) {
+        startTimer(lastSpin + COOLDOWN_MS);
+        if (btn) btn.disabled = true;
+        if (badge) badge.style.display = 'inline-flex';
     } else {
         if (timerInterval) clearInterval(timerInterval);
-        document.getElementById('spinBtn').disabled = false;
-        document.getElementById('timerBadge').style.display = 'none';
+        if (btn) btn.disabled = false;
+        if (badge) badge.style.display = 'none';
     }
 }
 
-function startTimer(remainingMs) {
+function startTimer(endAt) {
     if (timerInterval) clearInterval(timerInterval);
-    let remaining = remainingMs;
 
     function updateTimer() {
+        const remaining = endAt - Date.now();
         if (remaining <= 0) {
             clearInterval(timerInterval);
-            document.getElementById('spinBtn').disabled = false;
-            document.getElementById('timerBadge').style.display = 'none';
+            const btn = document.getElementById('spinBtn');
+            if (btn && !isSpinning) btn.disabled = false;
+            const badge = document.getElementById('timerBadge');
+            if (badge) badge.style.display = 'none';
             return;
         }
-
-        const hours = Math.floor(remaining / (60 * 60 * 1000));
-        const minutes = Math.floor((remaining % (60 * 60 * 1000)) / (60 * 1000));
-        const seconds = Math.floor((remaining % (60 * 1000)) / 1000);
-
-        document.getElementById('countdownTimer').innerHTML =
-            `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-
-        remaining -= 1000;
+        const hours = Math.floor(remaining / 3600000);
+        const minutes = Math.floor((remaining % 3600000) / 60000);
+        const seconds = Math.floor((remaining % 60000) / 1000);
+        const el = document.getElementById('countdownTimer');
+        if (el) el.textContent = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
     }
 
     updateTimer();
     timerInterval = setInterval(updateTimer, 1000);
 }
 
-async function updateLastSpinTime() {
-    await update(ref(db, 'users/' + currentUser.uid), { lastSpinTime: Date.now() });
-    userData.lastSpinTime = Date.now();
-}
-
 /* ============================================================
    RESULT MESSAGE
    ============================================================ */
+let resultT;
 function showResult(message, isWin) {
     const resultDiv = document.getElementById('resultMsg');
-    resultDiv.innerHTML = message;
+    if (!resultDiv) return;
+    resultDiv.textContent = message;
     resultDiv.className = isWin ? 'result win' : 'result lose';
     resultDiv.style.display = 'block';
-    setTimeout(() => { resultDiv.style.display = 'none'; }, 4000);
+    clearTimeout(resultT);
+    resultT = setTimeout(() => { resultDiv.style.display = 'none'; }, 5000);
+}
+
+function resetSpinButton() {
+    const spinBtn = document.getElementById('spinBtn');
+    if (spinBtn) spinBtn.innerHTML = '<i class="fas fa-sync-alt"></i> SPIN NOW';
+    isSpinning = false;
+    checkCooldown();
 }
 
 /* ============================================================
    START SPIN
+   1) Inaam chuno  2) Atomic save (cooldown check ke saath)  3) Wheel usi inaam par roko
    ============================================================ */
 window.startSpin = async function () {
-    if (isSpinning) return;
+    if (isSpinning || !currentUser || !userData) return;
 
-    const lastSpin = userData.lastSpinTime || 0;
-    const now = Date.now();
-
-    if (lastSpin > 0 && (now - lastSpin) < COOLDOWN_MS) {
-        const remaining = COOLDOWN_MS - (now - lastSpin);
-        const hours = Math.floor(remaining / (60 * 60 * 1000));
-        const minutes = Math.floor((remaining % (60 * 60 * 1000)) / (60 * 1000));
-        const seconds = Math.floor((remaining % (60 * 1000)) / 1000);
-        showResult(`⏰ आप ${hours} घंटे ${minutes} मिनट ${seconds} सेकंड बाद ही दोबारा Spin कर सकते हैं!`, false);
+    const lastSpin = getLastSpin();
+    if (lastSpin > 0 && Date.now() - lastSpin < COOLDOWN_MS) {
+        const remaining = COOLDOWN_MS - (Date.now() - lastSpin);
+        const h = Math.floor(remaining / 3600000);
+        const m = Math.floor((remaining % 3600000) / 60000);
+        const s = Math.floor((remaining % 60000) / 1000);
+        showResult(`⏰ आप ${h} घंटे ${m} मिनट ${s} सेकंड बाद ही दोबारा Spin कर सकते हैं!`, false);
         return;
     }
 
@@ -260,19 +301,44 @@ window.startSpin = async function () {
 
     const randomIndex = Math.floor(Math.random() * SEGMENTS.length);
     const prize = SEGMENTS[randomIndex];
+    const spinTime = Date.now();
 
-    const spinDuration = 3000;
-    const startTime = Date.now();
+    /* Atomic: cooldown check + reward + lastSpinTime ek saath */
+    let result;
+    try {
+        result = await runTransaction(ref(db, 'users/' + currentUser.uid), (cur) => {
+            if (!cur) return cur;
+            const last = Number(cur.lastSpinTime) || 0;
+            if (last > 0 && spinTime - last < COOLDOWN_MS) return;   // abort — cooldown
+            cur.spinWallet = round8((Number(cur.spinWallet) || 0) + prize.value);
+            cur.totalEarned = round8((Number(cur.totalEarned) || 0) + prize.value);
+            cur.lastSpinTime = spinTime;
+            return cur;
+        });
+    } catch (err) {
+        console.error('Spin save error:', err);
+        showResult('❌ Network error! Please check your internet and try again.', false);
+        resetSpinButton();
+        return;
+    }
+
+    if (!result.committed) {
+        showResult('⏰ Spin already used. Please wait for the timer.', false);
+        resetSpinButton();
+        return;
+    }
+
+    /* Wheel ko jeete hue segment par roko */
     const startAngle = currentAngle;
-    const fullRotations = 12 * TAU;
-    const targetAngle = (randomIndex * segmentAngle) + (segmentAngle / 2);
-    const targetRotation = startAngle + fullRotations + targetAngle;
+    const startNorm = ((startAngle % TAU) + TAU) % TAU;
+    let delta = angleForSegment(randomIndex) - startNorm;
+    if (delta < 0) delta += TAU;
+    const targetRotation = startAngle + FULL_TURNS * TAU + delta;
+    const startTime = performance.now();
 
-    function animate() {
-        const elapsed = Date.now() - startTime;
-        const progress = Math.min(1, elapsed / spinDuration);
-        const easeOut = 1 - Math.pow(1 - progress, 3.5);
-
+    function animate(now) {
+        const progress = Math.min(1, (now - startTime) / SPIN_DURATION);
+        const easeOut = 1 - Math.pow(1 - progress, 4);
         currentAngle = startAngle + (targetRotation - startAngle) * easeOut;
         drawWheel();
 
@@ -281,44 +347,11 @@ window.startSpin = async function () {
         } else {
             currentAngle = targetRotation % TAU;
             drawWheel();
-
-            if (prize.value > 0) {
-                const newBalance = (userData.spinWallet || 0) + prize.value;
-                const newTotal = (userData.totalEarned || 0) + prize.value;
-
-                update(ref(db, 'users/' + currentUser.uid), {
-                    spinWallet: newBalance,
-                    totalEarned: newTotal
-                }).then(async () => {
-                    userData.spinWallet = newBalance;
-                    userData.totalEarned = newTotal;
-                    document.getElementById('spinWallet').innerText = newBalance.toFixed(2);
-                    await updateLastSpinTime();
-                    showResult(`🎉 Congratulations! You won ${prize.value.toFixed(2)} RND! 🎉`, true);
-                    checkCooldown();
-                    spinBtn.disabled = false;
-                    spinBtn.innerHTML = '<i class="fas fa-sync-alt"></i> SPIN NOW';
-                    isSpinning = false;
-                }).catch(err => {
-                    console.error(err);
-                    showResult("❌ Error! Please try again.", false);
-                    spinBtn.disabled = false;
-                    spinBtn.innerHTML = '<i class="fas fa-sync-alt"></i> SPIN NOW';
-                    isSpinning = false;
-                });
-            } else {
-                updateLastSpinTime().then(() => {
-                    showResult("😢 Better luck next time! You got 0 RND.", false);
-                    checkCooldown();
-                    spinBtn.disabled = false;
-                    spinBtn.innerHTML = '<i class="fas fa-sync-alt"></i> SPIN NOW';
-                    isSpinning = false;
-                });
-            }
+            showResult(`🎉 Congratulations! You won ${prize.value.toFixed(2)} RND! 🎉`, true);
+            resetSpinButton();
         }
     }
-
-    animate();
+    requestAnimationFrame(animate);
 };
 
 /* ============================================================
@@ -343,18 +376,21 @@ window.navigateTo = function (page) {
 
 window.logout = async function () {
     try {
+        if (unsubUser) { unsubUser(); unsubUser = null; }
         if (timerInterval) clearInterval(timerInterval);
         await signOut(auth);
-        localStorage.clear();
-        sessionStorage.clear();
-        window.location.href = 'index.html';
-    } catch (e) {
-        window.location.href = 'index.html';
-    }
+    } catch (e) { console.warn('Logout error:', e); }
+    try { localStorage.clear(); sessionStorage.clear(); } catch (_) {}
+    window.location.replace('index.html');
 };
 
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted && !auth.currentUser) window.location.replace('index.html');
+});
+
 window.addEventListener('beforeunload', () => {
+    if (unsubUser) unsubUser();
     if (timerInterval) clearInterval(timerInterval);
 });
 
-console.log('🎰 RND Spin Wheel loaded (premium UI)');
+console.log('🎰 RND Spin Wheel loaded — v2');
