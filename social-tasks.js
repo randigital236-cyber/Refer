@@ -8,7 +8,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
 import { getAuth, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 import {
-    getDatabase, ref, get, update, onValue
+    getDatabase, ref, onValue, runTransaction
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
 
 /* ---------- FIREBASE CONFIG ---------- */
@@ -38,6 +38,7 @@ const db = getDatabase(app);
 let currentUser = null;
 let userData = null;
 let unsubUser = null;
+let eventsBound = false;
 
 const taskState = {
     facebook: { opened: false, hasImage: false },
@@ -147,11 +148,24 @@ function setupFileUpload(type) {
 }
 
 /* ============================================================
-   VERIFY TASK
+   VERIFY TASK — atomic (double click / do tab se double reward nahi)
    ============================================================ */
+const VERIFY_LABEL = '<i class="fas fa-check-circle"></i> Submit & Verify (+1 RND)';
+
+function showCompleted(prefix) {
+    const set = (id, prop, val) => { const el = document.getElementById(id); if (el) el.style[prop] = val; };
+    const ob = document.getElementById(`${prefix}OpenBtn`); if (ob) ob.disabled = true;
+    set(`${prefix}UploadArea`, 'display', 'none');
+    set(`${prefix}Completed`, 'display', 'block');
+    set(`${prefix}AlreadyDone`, 'display', 'block');
+    set(`${prefix}InfoMsg`, 'display', 'none');
+}
+
 async function verifyTask(type) {
     const prefix = type === 'facebook' ? 'fb' : 'tw';
+    const label = type === 'facebook' ? 'Facebook' : 'Twitter';
     const verifyBtn = document.getElementById(`${prefix}VerifyBtn`);
+    if (!verifyBtn || verifyBtn.dataset.busy === '1') return;
 
     if (userData?.socialTasks?.[type] === true) {
         alert('⚠️ This task is already completed!');
@@ -165,90 +179,72 @@ async function verifyTask(type) {
     if (!taskState[type].opened) {
         const proceed = confirm(
             '⚠️ आपने "Open" button नहीं दबाया!\n\n' +
-            'क्या आपने actually ' + (type === 'facebook' ? 'Facebook' : 'Twitter') + ' पर task पूरा किया है?\n\n' +
+            'क्या आपने actually ' + label + ' पर task पूरा किया है?\n\n' +
             'Yes दबाएँ तो Verify हो जाएगा।'
         );
         if (!proceed) return;
     }
 
+    verifyBtn.dataset.busy = '1';
     verifyBtn.disabled = true;
     verifyBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Verifying...';
 
     try {
-        const freshSnap = await get(ref(db, `users/${currentUser.uid}`));
-        const freshData = freshSnap.val() || {};
+        const result = await runTransaction(ref(db, `users/${currentUser.uid}`), (cur) => {
+            if (!cur) return cur;
+            cur.socialTasks = cur.socialTasks || {};
+            if (cur.socialTasks[type] === true) return;   // abort — pehle se complete
+            cur.socialTasks[type] = true;
+            cur.socialTasks[`${type}CompletedAt`] = new Date().toISOString();
+            cur.socialTasksWallet = Math.round(((Number(cur.socialTasksWallet) || 0) + 1) * 1e8) / 1e8;
+            cur.totalEarned = Math.round(((Number(cur.totalEarned) || 0) + 1) * 1e8) / 1e8;
+            return cur;
+        });
 
-        if (freshData.socialTasks?.[type] === true) {
+        if (!result.committed) {
+            showCompleted(prefix);
             alert('⚠️ This task was already completed.');
             return;
         }
 
-        const currentTasksWallet = Number(freshData.socialTasksWallet) || 0;
-        const currentEarned = Number(freshData.totalEarned) || 0;
+        const fresh = result.snapshot.val() || {};
+        userData = fresh;
+        showCompleted(prefix);
 
-        const updates = {
-            [`socialTasks/${type}`]: true,
-            [`socialTasks/${type}CompletedAt`]: new Date().toISOString(),
-            socialTasksWallet: currentTasksWallet + 1,
-            totalEarned: currentEarned + 1
-        };
-
-        await update(ref(db, `users/${currentUser.uid}`), updates);
-
-        userData.socialTasksWallet = currentTasksWallet + 1;
-        userData.totalEarned = currentEarned + 1;
-        if (!userData.socialTasks) userData.socialTasks = {};
-        userData.socialTasks[type] = true;
-
-        document.getElementById(`${prefix}OpenBtn`).disabled = true;
-        document.getElementById(`${prefix}UploadArea`).style.display = 'none';
-        document.getElementById(`${prefix}Completed`).style.display = 'block';
-        document.getElementById(`${prefix}AlreadyDone`).style.display = 'block';
-        document.getElementById(`${prefix}InfoMsg`).style.display = 'none';
-
-        alert(`✅ ${type === 'facebook' ? 'Facebook' : 'Twitter'} Task Verified!\n+1 RND added to your Social Tasks Wallet.`);
+        const both = fresh.socialTasks?.facebook === true && fresh.socialTasks?.twitter === true;
+        alert(`✅ ${label} Task Verified!\n+1 RND added to your Social Tasks Wallet.` +
+              (both ? '\n\n🎉 Dono tasks complete! Ab aap Dashboard par Staking kar sakte hain.' : ''));
 
     } catch (error) {
         console.error('Verify error:', error);
-        alert('❌ Verification failed: ' + error.message);
+        alert('❌ Verification failed. Please check your internet and try again.');
         verifyBtn.disabled = false;
-        verifyBtn.innerHTML = '<i class="fas fa-check-circle"></i> Submit & Verify (+1 RND)';
+    } finally {
+        verifyBtn.dataset.busy = '';
+        verifyBtn.innerHTML = VERIFY_LABEL;
     }
 }
 
 /* ============================================================
-   LOAD TASK STATUS
+   LOAD TASK STATUS (user ka khula hua upload area band nahi hota)
    ============================================================ */
-function loadTaskStatus() {
+function applyTaskStatus(type) {
+    const prefix = type === 'facebook' ? 'fb' : 'tw';
     const tasks = userData?.socialTasks || {};
-
-    /* Facebook */
-    if (tasks.facebook === true) {
-        document.getElementById('fbOpenBtn').disabled = true;
-        document.getElementById('fbUploadArea').style.display = 'none';
-        document.getElementById('fbCompleted').style.display = 'block';
-        document.getElementById('fbAlreadyDone').style.display = 'block';
-        document.getElementById('fbInfoMsg').style.display = 'none';
-    } else {
-        document.getElementById('fbOpenBtn').disabled = false;
-        document.getElementById('fbUploadArea').style.display = 'none';
-        document.getElementById('fbCompleted').style.display = 'none';
-        document.getElementById('fbAlreadyDone').style.display = 'none';
+    if (tasks[type] === true) {
+        showCompleted(prefix);
+        return;
     }
+    const ob = document.getElementById(`${prefix}OpenBtn`); if (ob) ob.disabled = false;
+    const show = taskState[type].opened || taskState[type].hasImage;
+    const ua = document.getElementById(`${prefix}UploadArea`); if (ua) ua.style.display = show ? 'block' : 'none';
+    const cp = document.getElementById(`${prefix}Completed`); if (cp) cp.style.display = 'none';
+    const ad = document.getElementById(`${prefix}AlreadyDone`); if (ad) ad.style.display = 'none';
+}
 
-    /* Twitter */
-    if (tasks.twitter === true) {
-        document.getElementById('twOpenBtn').disabled = true;
-        document.getElementById('twUploadArea').style.display = 'none';
-        document.getElementById('twCompleted').style.display = 'block';
-        document.getElementById('twAlreadyDone').style.display = 'block';
-        document.getElementById('twInfoMsg').style.display = 'none';
-    } else {
-        document.getElementById('twOpenBtn').disabled = false;
-        document.getElementById('twUploadArea').style.display = 'none';
-        document.getElementById('twCompleted').style.display = 'none';
-        document.getElementById('twAlreadyDone').style.display = 'none';
-    }
+function loadTaskStatus() {
+    applyTaskStatus('facebook');
+    applyTaskStatus('twitter');
 }
 
 /* ============================================================
@@ -279,17 +275,19 @@ function attachUserListener(uid) {
    ============================================================ */
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = 'index.html';
+        window.location.replace('index.html');
         return;
     }
     currentUser = user;
     attachUserListener(user.uid);
 
-    setupFileUpload('facebook');
-    setupFileUpload('twitter');
-
-    document.getElementById('fbVerifyBtn').addEventListener('click', () => verifyTask('facebook'));
-    document.getElementById('twVerifyBtn').addEventListener('click', () => verifyTask('twitter'));
+    if (!eventsBound) {
+        eventsBound = true;
+        setupFileUpload('facebook');
+        setupFileUpload('twitter');
+        document.getElementById('fbVerifyBtn').addEventListener('click', () => verifyTask('facebook'));
+        document.getElementById('twVerifyBtn').addEventListener('click', () => verifyTask('twitter'));
+    }
 });
 
 /* ============================================================
@@ -316,16 +314,13 @@ window.logout = async function () {
     try {
         if (unsubUser) { unsubUser(); unsubUser = null; }
         await signOut(auth);
-        localStorage.clear();
-        sessionStorage.clear();
-        window.location.href = 'index.html';
-    } catch (e) {
-        window.location.href = 'index.html';
-    }
+    } catch (e) { console.warn('Logout error:', e); }
+    try { localStorage.clear(); sessionStorage.clear(); } catch (_) {}
+    window.location.replace('index.html');
 };
 
 window.addEventListener('beforeunload', () => {
     if (unsubUser) unsubUser();
 });
 
-console.log('📱 RND Social Tasks loaded (loading screen enabled)');
+console.log('📱 RND Social Tasks loaded — v2');
